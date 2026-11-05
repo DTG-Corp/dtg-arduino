@@ -2,7 +2,7 @@
  * @file dtg_cellular.cpp
  */
 #include "dtg_config.h"
-#if DTG_FEATURE_CELLULAR
+#if DTG_FEATURE_CELLULAR && __has_include(<PPP.h>)
 
 #include "dtg_cellular.h"
 
@@ -478,4 +478,4 @@ void DtgCellular::configureTransportBeforeMqttConnect()
   }
 }
 
-#endif // DTG_FEATURE_CELLULAR
+#endif // DTG_FEATURE_CELLULAR && PPP.h

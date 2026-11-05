@@ -33,6 +33,6 @@
 #if DTG_FEATURE_GPS
 #include "dtg_gps.h"
 #endif
-#if DTG_FEATURE_CELLULAR
+#if DTG_FEATURE_CELLULAR && __has_include(<PPP.h>)
 #include "dtg_cellular.h"
 #endif

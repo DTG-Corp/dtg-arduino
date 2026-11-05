@@ -8,7 +8,18 @@
 #pragma once
 
 #include <Arduino.h>
+
+// PPP.h ships with Arduino-ESP32 core 3.x. It is not a Library Manager package.
+// PlatformIO's default core does not provide it, and a PPP library installed in
+// the Arduino IDE sketchbook is invisible to PlatformIO. Wi-Fi sketches must
+// still compile in that case; cellular entry points exist only when the header
+// is actually present.
+#if __has_include(<PPP.h>)
 #include <PPP.h>
+#define DTG_HAS_PPP 1
+#else
+#define DTG_HAS_PPP 0
+#endif
 
 class PubSubClient;
 
@@ -25,9 +36,11 @@ typedef void (*DtgModemPrepareRestartFn)(void);
 
 /** @param waitBoot false before ESP.restart() - release RST only, skip post-reset wait. */
 void dtgModemHardwareReset(const DtgModemPinConfig &cfg, bool waitBoot = true);
+#if DTG_HAS_PPP
 bool dtgModemWaitAtReady(PPPClass &ppp, uint16_t timeoutSec, uint16_t intervalMs);
 bool dtgModemPrepareForEspRestart(PPPClass &ppp, PubSubClient *mqtt,
                                   const DtgModemPinConfig &cfg);
+#endif
 /** RX pull-up and UART line invert for boards with open-drain / level-shifter wiring. */
 struct DtgModemUartLineConfig
 {
@@ -40,10 +53,12 @@ struct DtgModemUartLineConfig
 void dtgModemPrepareRxPin(const DtgModemUartLineConfig &uartLine);
 void dtgModemApplyUartInvert(const DtgModemUartLineConfig &uartLine);
 
+#if DTG_HAS_PPP
 bool dtgModemBootWithRetry(PPPClass &ppp, ppp_modem_model_t model,
                            const DtgModemPinConfig &cfg, uint8_t maxAttempts,
                            bool softBoot, const DtgModemUartLineConfig *uartLine = nullptr,
                            bool modemAlreadyPowered = false);
+#endif
 
 bool dtgModemIsSoftResetBoot();
 void dtgModemLogResetReason();

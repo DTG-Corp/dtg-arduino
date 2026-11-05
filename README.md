@@ -176,7 +176,8 @@ void setup() {
 | Symptom | What to try |
 |---------|-------------|
 | **Sketch too big** | **Tools → Partition Scheme → Minimal SPIFFS (1.9MB APP with OTA)** (or Huge APP without OTA). Or `#define DTG_WIFI_GATEWAY_ONLY 1` before `#include <dtg.h>`. |
-| **Multiple libraries found for `PPP.h`** | Remove a third-party `PPP` folder under *Documents/Arduino/libraries* so the **ESP32 core** PPP is used. |
+| **Multiple libraries found for `PPP.h`** | Remove a third-party `PPP` folder under *Documents/Arduino/libraries* so the **ESP32 core** PPP is used. `PPP.h` is part of Arduino-ESP32 core 3.x, not a Library Manager package. |
+| **PlatformIO: `PPP.h: No such file`** | A PPP library installed in the Arduino IDE sketchbook is not visible to PlatformIO. Wi-Fi sketches compile without it. Cellular needs a PlatformIO platform that ships Arduino-ESP32 **core 3.x** (that core contains `PPP.h`). |
 | **MQTT connects but no data** | Confirm token, `CLIENT_ID` (`gw-<uuid>`), project id, and alias match the Hub gateway. |
 | **Modbus bus timeout** | Validate RS485 wiring with `ESP32_TC5L_Modbus_Bare` before enabling MQTT. Default UART pins are in `dtg_config.h` (`DTG_MODBUS_UART*`); Hub may override `rxPin` / `txPin` / `dePin` / `rePin`. |
 | **RAM / String pressure** | Prefer `F("...")` / `snprintf` over `String` concat in `loop()`. |

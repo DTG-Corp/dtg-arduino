@@ -194,10 +194,11 @@ bool ModbusBus::beginClient(String &error) {
   // P5: bound the library queue to the same size as our pending pool, both
   // with and without a DE/RE pin. The library defaults (32 and 100) are larger
   // than anything we can track.
+  // std::make_unique is C++14. PlatformIO's default ESP32 core still compiles libraries as C++11.
   if (dePin_ >= 0) {
-    client_ = std::make_unique<ModbusClientRTU>(dePin_, (uint16_t)DTG_MODBUS_PENDING_MAX);
+    client_.reset(new ModbusClientRTU(dePin_, (uint16_t)DTG_MODBUS_PENDING_MAX));
   } else {
-    client_ = std::make_unique<ModbusClientRTU>((int8_t)-1, (uint16_t)DTG_MODBUS_PENDING_MAX);
+    client_.reset(new ModbusClientRTU((int8_t)-1, (uint16_t)DTG_MODBUS_PENDING_MAX));
   }
 
   if (!client_) {

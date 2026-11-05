@@ -16,7 +16,11 @@ void ModbusScheduler::rebuild(const ModbusRuntimeConfig &cfg) {
       for (size_t ti = 0; ti < dev.tags.size(); ++ti) {
         const auto &tag = dev.tags[ti];
         Entry e;
-        e.ref = {ci, di, ti};
+        // Brace assignment needs C++14. PlatformIO's default core is C++11, and
+        // ModbusPollRef has default member initializers so it is not a C++11 aggregate.
+        e.ref.channelIndex = ci;
+        e.ref.deviceIndex = di;
+        e.ref.tagIndex = ti;
         e.pollingMs = tag.pollingMs > 0 ? tag.pollingMs : 1000;
         e.nextAtMs = 0;
         e.inFlightSinceMs = 0;

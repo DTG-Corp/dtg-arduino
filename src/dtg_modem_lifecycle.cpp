@@ -6,7 +6,9 @@
 #include "dtg_config.h"
 #include "dtg_debug.h"
 
+#if DTG_HAS_PPP
 #include <PubSubClient.h>
+#endif
 #include <driver/uart.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
@@ -50,7 +52,6 @@ static void delayWithWdt(uint32_t totalMs)
   }
 }
 
-/** PPP.begin() pulses RST when setResetPin() is configured - skip on soft boot. */
 void dtgModemPrepareRxPin(const DtgModemUartLineConfig &uartLine)
 {
   if (uartLine.rxPullUp && uartLine.rxPin >= 0)
@@ -75,6 +76,8 @@ void dtgModemApplyUartInvert(const DtgModemUartLineConfig &uartLine)
   }
 }
 
+#if DTG_HAS_PPP
+/** PPP.begin() pulses RST when setResetPin() is configured - skip on soft boot. */
 static void beginModem(PPPClass &ppp, ppp_modem_model_t model,
                        const DtgModemPinConfig &cfg, bool suppressHwReset,
                        const DtgModemUartLineConfig *uartLine)
@@ -274,6 +277,7 @@ bool dtgModemBootWithRetry(PPPClass &ppp, ppp_modem_model_t model,
   DTG_LOG("[MODEM] WARNING: Modem not responding after retries");
   return false;
 }
+#endif // DTG_HAS_PPP
 
 bool dtgModemIsSoftResetBoot()
 {
