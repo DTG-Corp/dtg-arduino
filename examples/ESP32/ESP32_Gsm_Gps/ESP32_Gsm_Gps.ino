@@ -5,6 +5,9 @@
  * Combines PPP attach, TLS MQTT to the Hub, and periodic gps_data publishes.
  * Adjust pins for your PCB; keep GPS UART off the modem UART bus.
  */
+// PPP.h lives in the ESP32 core 3 library folder. Arduino adds that folder to the
+// include path only after the sketch includes it. The library then sees PPP.h.
+#include <PPP.h>
 #include <dtg.h>
 
 // 1) Fill your Hub project + gateway credentials.

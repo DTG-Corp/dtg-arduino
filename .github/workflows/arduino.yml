@@ -28,6 +28,24 @@ jobs:
           - esp32:esp32:esp32c3:PartitionScheme=huge_app
     steps:
       - uses: actions/checkout@v4
+      # The Espressif tool index often returns 504 for xtensa-esp-elf-gdb. compile-sketches
+      # installs the core once and fails the job. A successful install is cached in
+      # ~/.arduino15, so the action's own install then becomes a no-op.
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core (retry on 504)
+        run: |
+          set -eu
+          url="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+          n=0
+          until arduino-cli core install --additional-urls "$url" esp32:esp32; do
+            n=$((n + 1))
+            if [ "$n" -ge 4 ]; then
+              echo "ESP32 core install failed after ${n} attempts"
+              exit 1
+            fi
+            echo "core install failed (attempt ${n}), retrying"
+            sleep $((n * 15))
+          done
       - uses: arduino/compile-sketches@v1
         with:
           fqbn: ${{ matrix.fqbn }}

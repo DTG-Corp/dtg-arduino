@@ -33,6 +33,9 @@
 #if DTG_FEATURE_GPS
 #include "dtg_gps.h"
 #endif
+// __has_include(<PPP.h>) is false until the sketch includes PPP.h. Arduino only
+// adds the core PPP library to the include path after that include is seen.
+// Cellular examples include PPP.h before this header; Wi-Fi sketches do not.
 #if DTG_FEATURE_CELLULAR && __has_include(<PPP.h>)
 #include "dtg_cellular.h"
 #endif
