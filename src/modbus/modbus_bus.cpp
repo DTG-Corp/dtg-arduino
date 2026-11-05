@@ -1,10 +1,21 @@
 #include "modbus_bus.h"
-
-#include <ModbusClientRTU.h>
-#include <ModbusError.h>
+#include "modbus_codec.h"
 
 #include "../dtg_config.h"
+
+#if DTG_FEATURE_MODBUS
+
+#include "emodbus/ModbusClientRTU.h"
+#include "emodbus/ModbusError.h"
+
 #include "../dtg_debug.h"
+
+using dtg_emodbus::Error;
+using dtg_emodbus::ModbusClientRTU;
+using dtg_emodbus::ModbusError;
+using dtg_emodbus::ModbusMessage;
+using dtg_emodbus::SUCCESS;
+using dtg_emodbus::TIMEOUT;
 
 namespace detail {
 namespace {
@@ -180,10 +191,13 @@ bool ModbusBus::beginClient(String &error) {
     error = "separate_de_re_not_supported";
     return false;
   }
+  // P5: bound the library queue to the same size as our pending pool, both
+  // with and without a DE/RE pin. The library defaults (32 and 100) are larger
+  // than anything we can track.
   if (dePin_ >= 0) {
-    client_ = std::make_unique<ModbusClientRTU>(dePin_, 32);
+    client_ = std::make_unique<ModbusClientRTU>(dePin_, (uint16_t)DTG_MODBUS_PENDING_MAX);
   } else {
-    client_ = std::make_unique<ModbusClientRTU>();
+    client_ = std::make_unique<ModbusClientRTU>((int8_t)-1, (uint16_t)DTG_MODBUS_PENDING_MAX);
   }
 
   if (!client_) {
@@ -204,6 +218,14 @@ bool ModbusBus::beginClient(String &error) {
   return true;
 }
 
+void ModbusBus::logWorkerStackOnce() {
+  if (stackLogged_ || !client_)
+    return;
+  stackLogged_ = true;
+  DTG_LOG("Modbus worker stack free %u bytes",
+          (unsigned)(client_->workerStackHighWaterMark() * sizeof(StackType_t)));
+}
+
 void ModbusBus::prepareBusForRequest() {
   if (!autoDirection_)
     return;
@@ -220,6 +242,10 @@ void ModbusBus::prepareBusForRequest() {
 }
 
 void ModbusBus::shutdown() {
+  // P1: drop queued requests before stopping the worker, so the stop waits for
+  // at most the one transaction already on the wire.
+  if (client_)
+    client_->clearQueue();
   if (lock_) {
     const unsigned long t0 = millis();
     while (pendingCount() > 0 && (millis() - t0) < (unsigned long)(DTG_MODBUS_INFLIGHT_MS))
@@ -232,6 +258,8 @@ void ModbusBus::shutdown() {
     }
     xSemaphoreGive(lock_);
   }
+  if (client_ && client_->wasForcedStop())
+    DTG_LOG("Modbus worker force-killed; heap may have leaked");
   client_.reset();
   initialized_ = false;
   if (lock_) {
@@ -456,6 +484,7 @@ void ModbusBus::handleData(ModbusMessage msg, uint32_t token) {
   if (fc == WRITE_HOLD_REGISTER || fc == WRITE_COIL) {
     rs.ok = true;
     pending.callback(rs, pending.cap);
+    logWorkerStackOnce();
     return;
   }
 
@@ -468,12 +497,20 @@ void ModbusBus::handleData(ModbusMessage msg, uint32_t token) {
 
   if (fc == READ_COIL || fc == READ_DISCR_INPUT) {
     rs.isBits = true;
+    // A slave that answers with fewer bits than requested must not be decoded
+    // as valid data.
+    if (detail::modbusResponseIsShort(true, byteCount, pending.quantity)) {
+      setBusError(rs.error, "short_response");
+      pending.callback(rs, pending.cap);
+      return;
+    }
     const uint8_t copyN = byteCount > 250 ? 250 : byteCount;
     for (uint8_t i = 0; i < copyN; ++i)
       rs.bits[i] = msg[3 + i];
     rs.bitBytes = copyN;
     rs.ok = true;
     pending.callback(rs, pending.cap);
+    logWorkerStackOnce();
     return;
   }
 
@@ -484,6 +521,11 @@ void ModbusBus::handleData(ModbusMessage msg, uint32_t token) {
   }
 
   const size_t registerCount = byteCount / 2;
+  if (detail::modbusResponseIsShort(false, byteCount, pending.quantity)) {
+    setBusError(rs.error, "short_response");
+    pending.callback(rs, pending.cap);
+    return;
+  }
   const size_t copyN = registerCount > 125 ? 125 : registerCount;
   for (size_t i = 0; i < copyN; ++i) {
     const uint8_t hi = msg[3 + i * 2];
@@ -493,7 +535,9 @@ void ModbusBus::handleData(ModbusMessage msg, uint32_t token) {
   rs.regCount = (uint8_t)copyN;
   rs.ok = true;
   pending.callback(rs, pending.cap);
+  logWorkerStackOnce();
 }
+
 
 void ModbusBus::handleError(int errCode, uint32_t token) {
   PendingRead pending;
@@ -509,7 +553,10 @@ void ModbusBus::handleError(int errCode, uint32_t token) {
 #if DTG_MODBUS_TRACE
   DTG_LOG("Modbus RX error code=%d (%s)", errCode, rs.error);
 #endif
+  logWorkerStackOnce();
   pending.callback(rs, pending.cap);
 }
 
 } // namespace detail
+
+#endif // DTG_FEATURE_MODBUS

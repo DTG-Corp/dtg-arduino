@@ -9,8 +9,10 @@
 
 #include "modbus_config.h"
 
+namespace dtg_emodbus {
 class ModbusClientRTU;
 class ModbusMessage;
+}
 
 namespace detail {
 
@@ -59,7 +61,7 @@ public:
 
   const String &alias() const { return alias_; }
 
-  void handleData(ModbusMessage msg, uint32_t token);
+  void handleData(dtg_emodbus::ModbusMessage msg, uint32_t token);
   void handleError(int errCode, uint32_t token);
 
 private:
@@ -78,12 +80,14 @@ private:
   int16_t rePin_ = -1;
   bool autoDirection_ = false;
   bool initialized_ = false;
-  std::unique_ptr<ModbusClientRTU> client_;
+  bool stackLogged_ = false;
+  std::unique_ptr<dtg_emodbus::ModbusClientRTU> client_;
   PendingRead pool_[DTG_MODBUS_PENDING_MAX];
   SemaphoreHandle_t lock_ = nullptr;
 
   HardwareSerial *resolveSerial();
   bool beginClient(String &error);
+  void logWorkerStackOnce();
   void prepareBusForRequest();
   int allocSlot();
   bool takePending(uint32_t token, PendingRead &out);

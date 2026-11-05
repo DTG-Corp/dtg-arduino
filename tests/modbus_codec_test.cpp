@@ -62,6 +62,16 @@ static void testEncode()
   assert(raw == 100);
 }
 
+static void testShortResponse()
+{
+  assert(!detail::modbusResponseIsShort(false, 4, 2));
+  assert(detail::modbusResponseIsShort(false, 2, 2));
+  assert(detail::modbusResponseIsShort(false, 3, 2));
+  assert(!detail::modbusResponseIsShort(true, 1, 8));
+  assert(detail::modbusResponseIsShort(true, 1, 9));
+  assert(!detail::modbusResponseIsShort(true, 0, 0));
+}
+
 int main()
 {
   testInt16();
@@ -70,6 +80,7 @@ int main()
   testMidSwap();
   testBits();
   testEncode();
+  testShortResponse();
   std::puts("modbus_codec_test OK");
   return 0;
 }

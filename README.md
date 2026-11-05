@@ -32,8 +32,9 @@ Supports **Wi-Fi** and **SIMcom A7680C-class** cellular (PPP), plus **BN-880** G
 |---------|----------------|
 | **PubSubClient** | Always |
 | **ArduinoJson** | Hub no-code / gateway / Modbus runtime |
-| **eModbus** | Modbus RTU. Install from GitHub `eModbus/eModbus` (not in Library Manager). Also install **AsyncTCP** (`ESP32Async/AsyncTCP`) - eModbus compiles its TCP async sources and includes `AsyncTCP.h`. |
 | **TinyGPSPlus** | GPS examples only |
+
+Modbus RTU is built in. It uses the RTU client of [eModbus](https://github.com/eModbus/eModbus) 1.7.4 (MIT, see `src/modbus/emodbus/license.md`), vendored under the `dtg_emodbus` namespace so it does not clash with a separately installed eModbus. No extra install is needed and AsyncTCP is no longer required.
 
 ---
 
@@ -41,13 +42,13 @@ Supports **Wi-Fi** and **SIMcom A7680C-class** cellular (PPP), plus **BN-880** G
 
 ### Arduino IDE
 
-Public repo: [DTG-Corp/dtg-arduino](https://github.com/DTG-Corp/dtg-arduino). After the Library Manager registry PR merges, search **DTG IoT**.
+Public repo: [DTG-Corp/dtg-arduino](https://github.com/DTG-Corp/dtg-arduino). In Arduino IDE open Library Manager and search **DTG IoT**.
 
-Until then (or as a fallback):
+Zip install (fallback):
 
 1. Zip this folder so that `library.properties` is at the **root** of the zip.
 2. **Sketch → Include Library → Add .ZIP Library...**
-3. Install **PubSubClient**, **ArduinoJson**, and **TinyGPSPlus** from Library Manager. For Modbus examples, install **eModbus** and **AsyncTCP** from GitHub.
+3. Install **PubSubClient**, **ArduinoJson**, and **TinyGPSPlus** from Library Manager. Modbus works without any further library.
 
 Examples appear under **File → Examples → DTG IoT → ESP32 → ...**
 
