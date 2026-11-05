@@ -18,7 +18,8 @@ jobs:
 
   compile:
     needs: lint
-    runs-on: ubuntu-latest
+    # compile-sketches@v1 pins Python 3.12.4, which Ubuntu 26.04 (ubuntu-latest) no longer ships.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
