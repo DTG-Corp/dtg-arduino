@@ -4,11 +4,16 @@
 #include "dtg_wifi.h"
 
 #include "dtg_debug.h"
+#include "dtg_platform.h"
 #include "dtg_wifi_store.h"
 
-#include <esp_wifi.h>
+#include <new>
 #include <stdio.h>
 #include <string.h>
+
+#if defined(ESP8266)
+#include <time.h>
+#endif
 
 namespace
 {
@@ -50,18 +55,7 @@ bool dtgWifiGetRssi(int *rssiDbm, void *userData)
 bool dtgWifiGetSsid(char *buf, size_t bufLen, void *userData)
 {
   (void)userData;
-  if (!buf || bufLen < 2 || WiFi.status() != WL_CONNECTED)
-    return false;
-  wifi_ap_record_t info{};
-  if (esp_wifi_sta_get_ap_info(&info) != ESP_OK)
-    return false;
-  const size_t n = strnlen(reinterpret_cast<const char *>(info.ssid),
-                           DTG_WIFI_SSID_MAX);
-  if (n == 0 || n >= bufLen)
-    return false;
-  memcpy(buf, info.ssid, n);
-  buf[n] = '\0';
-  return true;
+  return dtgWifiSsid(buf, bufLen);
 }
 
 } // namespace
@@ -94,21 +88,76 @@ void DtgWiFi::applyPreferredDns()
 {
   IPAddress dns1(DTG_DNS_PRIMARY_A, DTG_DNS_PRIMARY_B, DTG_DNS_PRIMARY_C,
                  DTG_DNS_PRIMARY_D);
+  IPAddress dns2(DTG_DNS_SECONDARY_A, DTG_DNS_SECONDARY_B, DTG_DNS_SECONDARY_C,
+                 DTG_DNS_SECONDARY_D);
+#if defined(ESP8266)
+  // local/gw/mask = 0 keeps DHCP; only DNS servers are overridden.
+  const bool ok = WiFi.config(0U, 0U, 0U, dns1, dns2);
+#else
   const bool ok =
-      WiFi.config(WiFi.localIP(), WiFi.gatewayIP(), WiFi.subnetMask(), dns1);
+      WiFi.config(WiFi.localIP(), WiFi.gatewayIP(), WiFi.subnetMask(), dns1, dns2);
+#endif
   DTG_LOG("Wi-Fi DNS override %s", ok ? "ok" : "failed");
 }
+
+#if defined(ESP8266)
+void DtgWiFi::releaseTrustAnchors()
+{
+  delete trustAnchors_;
+  trustAnchors_ = nullptr;
+  trustAnchorsReady_ = false;
+}
+
+void DtgWiFi::ensureTrustAnchors()
+{
+  if (trustAnchorsReady_ && trustAnchors_)
+    return;
+  releaseTrustAnchors();
+
+  const char *pem = caCert();
+  if (!pem || !pem[0])
+    return;
+
+  // BearSSL reads PEM from RAM — PROGMEM bytes must be copied once.
+  const size_t len = strlen_P(pem);
+  char *ram = static_cast<char *>(malloc(len + 1));
+  if (!ram)
+  {
+    DTG_LOG("TLS: CA malloc failed len=%u", static_cast<unsigned>(len));
+    return;
+  }
+  memcpy_P(ram, pem, len);
+  ram[len] = '\0';
+
+  trustAnchors_ = new (std::nothrow) BearSSL::X509List(ram);
+  free(ram);
+  if (!trustAnchors_)
+  {
+    DTG_LOG("TLS: X509List alloc failed");
+    return;
+  }
+  tlsClient_.setTrustAnchors(trustAnchors_);
+  trustAnchorsReady_ = true;
+}
+#endif
 
 void DtgWiFi::beginStaProfile(const DtgWifiCredentials &cred)
 {
   if (!cred.configured)
     return;
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, true);
+  dtgWifiDisconnect(true);
+#if defined(ESP8266)
+  WiFi.config(0, 0, 0);
+#else
   WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+#endif
   WiFi.begin(cred.ssid, cred.pass);
   staFailSinceMs_ = millis();
   dnsApplied_ = false;
+#if defined(ESP8266)
+  ntpStarted_ = false;
+#endif
   DTG_LOG("Wi-Fi connecting to %s...", cred.ssid);
 }
 
@@ -134,6 +183,10 @@ void DtgWiFi::begin(const char *wifiSsid, const char *wifiPass, bool useTls,
   else
     attachNetworkClient(plainClient_);
 
+#if defined(ESP8266)
+  WiFi.persistent(false);
+#endif
+
   dtgWifiStoreBegin();
 #if DTG_WIFI_FORCE_SKETCH_CREDS
   if (wifiSsid && wifiSsid[0] != '\0' && dtgWifiValidateSsid(wifiSsid) &&
@@ -157,8 +210,11 @@ void DtgWiFi::begin(const char *wifiSsid, const char *wifiPass, bool useTls,
 
   provisioner_.setState(DtgWifiState::StaPrimary);
   beginStaProfile(pri);
-  // Modem sleep (DTIM) - keep radio cool when STA is idle between beacons.
+#if defined(ESP8266)
+  WiFi.setSleepMode(WIFI_MODEM_SLEEP);
+#else
   WiFi.setSleep(true);
+#endif
   installWifiRuntimeProvider();
 #if DTG_WIFI_BOOT_PIN != 255
   setBootConfigPin(DTG_WIFI_BOOT_PIN);
@@ -178,6 +234,14 @@ void DtgWiFi::maintainSta(unsigned long nowMs)
       applyPreferredDns();
       dnsApplied_ = true;
     }
+#if defined(ESP8266)
+    if (useTlsTransport_ && !tlsInsecure_ && !ntpStarted_)
+    {
+      configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+      ntpStarted_ = true;
+      DTG_LOG("NTP started for TLS time validation");
+    }
+#endif
     staFailSinceMs_ = 0;
 
     if (st == DtgWifiState::OfflineWatch)
@@ -240,7 +304,18 @@ void DtgWiFi::maintainSta(unsigned long nowMs)
 
 bool DtgWiFi::netLayerReady() const
 {
-  return WiFi.status() == WL_CONNECTED;
+  if (WiFi.status() != WL_CONNECTED)
+    return false;
+#if defined(ESP8266)
+  // BearSSL requires wall clock for cert expiry checks (unless insecure).
+  if (useTlsTransport_ && !tlsInsecure_)
+  {
+    const time_t now = time(nullptr);
+    if (now < 1700000000) // ~2023-11 — reject unset/epoch time
+      return false;
+  }
+#endif
+  return true;
 }
 
 bool DtgWiFi::run()
@@ -249,7 +324,7 @@ bool DtgWiFi::run()
   const bool link = netLayerReady();
   const bool mqttUp = connected();
 
-  provisioner_.tick(now, link, mqttUp);
+  provisioner_.tick(now, WiFi.status() == WL_CONNECTED, mqttUp);
 
   if (provisioner_.state() == DtgWifiState::ApSetup)
   {
@@ -267,7 +342,13 @@ void DtgWiFi::configureTransportBeforeMqttConnect()
   if (!useTlsTransport_)
     return;
   if (tlsInsecure_)
+  {
     tlsClient_.setInsecure();
-  else
-    tlsClient_.setCACert(caCert());
+    return;
+  }
+#if defined(ESP8266)
+  ensureTrustAnchors();
+#else
+  tlsClient_.setCACert(caCert());
+#endif
 }

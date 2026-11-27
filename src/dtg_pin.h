@@ -25,6 +25,14 @@ inline bool dtgPinUsable(int pin, bool asOutput)
   if (asOutput)
     return GPIO_IS_VALID_OUTPUT_GPIO(static_cast<gpio_num_t>(pin)) != 0;
   return GPIO_IS_VALID_GPIO(static_cast<gpio_num_t>(pin)) != 0;
+#elif defined(ESP8266)
+  // Flash SPI: GPIO6-11. GPIO16 ok as GPIO (no interrupt/PWM on some boards).
+  // Pin 17 = A0 analog-only input.
+  if (pin >= 6 && pin <= 11)
+    return false;
+  if (pin == 17)
+    return !asOutput;
+  return pin <= 16;
 #else
   (void)asOutput;
   return pin <= 48;

@@ -41,6 +41,7 @@ void setup()
   dtg.begin(WIFI_SSID, WIFI_PASS, USE_TLS);
 
   // Enable no-code I/O: platform configures streams without recompiling.
+  dtg.setFirmwareVersion(DTG_FIRMWARE_VERSION);
   dtg.enableHubCmd();
   dtg.enablePlatformFeatures();
 }

@@ -107,6 +107,12 @@ public:
   uint32_t periodUplink() const;
   void setPeriodUplink(uint32_t ms);
 
+  /**
+   * Override fw string on up/info (sketch #define DTG_FIRMWARE_VERSION does not reach
+   * library .cpp). Pointer is stored, not copied — must outlive the client.
+   */
+  void setFirmwareVersion(const char *version);
+
   void setMqttBufferSize(size_t bytes);
 
   /** Apply rotated MQTT credentials and force reconnect (after NVS write). */
@@ -317,7 +323,8 @@ private:
 
   DtgRuntimeInfoProvider runtimeProvider_{};
   bool runtimeProviderSet_ = false;
-  char lastInfoPayload_[192] = {};
+  uint32_t infoHash_ = 0;
+  const char *firmwareVersionOverride_ = nullptr;
   unsigned long lastSnapshotMs_ = 0;
   unsigned long snapshotIntervalMs_ = DTG_SNAPSHOT_INTERVAL_MS;
   unsigned long snapshotJitterMs_ = 0;

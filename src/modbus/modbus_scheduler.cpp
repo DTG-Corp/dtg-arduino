@@ -1,6 +1,8 @@
-#include "modbus_scheduler.h"
-
 #include "../dtg_config.h"
+
+#if DTG_FEATURE_MODBUS
+
+#include "modbus_scheduler.h"
 
 namespace detail {
 
@@ -80,3 +82,5 @@ void ModbusScheduler::release(const ModbusPollRef &ref, uint32_t nextAtMs) {
 }
 
 } // namespace detail
+
+#endif // DTG_FEATURE_MODBUS

@@ -7,7 +7,8 @@
 #include "dtg_debug.h"
 #include "dtg_wifi.h"
 
-#include <esp_random.h>
+#include "dtg_platform.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -87,7 +88,7 @@ void genHexToken(char *out, size_t outLen, size_t nbytes)
     return;
   for (size_t i = 0; i < nbytes; ++i)
   {
-    const uint8_t b = static_cast<uint8_t>(esp_random() & 0xff);
+    const uint8_t b = static_cast<uint8_t>(dtgRandom32() & 0xff);
     out[i * 2] = hex[b >> 4];
     out[i * 2 + 1] = hex[b & 0x0f];
   }
@@ -203,7 +204,7 @@ void DtgWifiProvisioner::startAp()
 
   publishApInfo();
 
-  WiFi.disconnect(true, true);
+  dtgWifiDisconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(100);
   WiFi.mode(WIFI_AP);
@@ -278,7 +279,7 @@ bool DtgWifiProvisioner::handleApSetup(unsigned long nowMs)
   {
     DTG_LOG("AP setup timeout - reboot");
     stopAp();
-    ESP.restart();
+    dtgRestart();
   }
   return true;
 }
@@ -348,7 +349,7 @@ void DtgWifiProvisioner::handleSave()
   if (!instance_)
     return;
   DtgWifiProvisioner *self = instance_;
-  WebServer &srv = self->server_;
+  DtgWebServer &srv = self->server_;
   const unsigned long now = millis();
 
   if (self->postLockoutUntilMs_ > 0 &&
@@ -477,7 +478,7 @@ void DtgWifiProvisioner::handleSave()
   srv.send(200, "text/html",
            "<p>Saved. Rebooting...</p><meta http-equiv=refresh content=\"3;url=/\">");
   delay(500);
-  ESP.restart();
+  dtgRestart();
 }
 
 void DtgWifiProvisioner::handleNotFound()

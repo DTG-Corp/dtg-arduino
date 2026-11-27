@@ -4,14 +4,14 @@
 #include "dtg_wifi_store.h"
 
 #include "dtg_config.h"
+#include "dtg_platform.h"
+#include "dtg_prefs.h"
 
-#include <Preferences.h>
-#include <esp_random.h>
 #include <string.h>
 
 namespace
 {
-Preferences s_prefs;
+DtgPrefs s_prefs;
 bool s_open = false;
 
 constexpr uint32_t kCfgVer = 1;
@@ -182,7 +182,7 @@ bool dtgWifiStoreGetOrCreateApPsk(char *out, size_t outLen)
   const size_t csLen = sizeof(kCharset) - 1;
   for (size_t i = 0; i < len; ++i)
   {
-    out[i] = kCharset[esp_random() % csLen];
+    out[i] = kCharset[dtgRandom32() % csLen];
   }
   out[len] = '\0';
   s_prefs.putString("ap_psk", out);

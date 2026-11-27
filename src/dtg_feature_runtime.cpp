@@ -5,9 +5,7 @@
 
 #include "dtg_client.h"
 #include "dtg_debug.h"
-#if defined(ESP32)
-#include <esp_heap_caps.h>
-#endif
+#include "dtg_platform.h"
 #if DTG_FEATURE_MODBUS
 #include "modbus/modbus_manager.h"
 #endif
@@ -42,24 +40,22 @@ void DtgFeatureRuntime::stashModbusCfg(const uint8_t *payload, unsigned int len)
 {
   if (!payload || len == 0 || len >= DTG_MODBUS_CFG_BUF_MAX)
     return;
-#if defined(ESP32)
-  const uint32_t heapBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-#endif
+  const uint32_t heapBefore = dtgFreeHeap();
+  releaseModbusStash();
+  modbusCfgStash_ = static_cast<char *>(malloc(static_cast<size_t>(len) + 1U));
   if (!modbusCfgStash_)
-    modbusCfgStash_ = static_cast<char *>(malloc(DTG_MODBUS_CFG_BUF_MAX));
-  if (!modbusCfgStash_)
+  {
+    DTG_LOG("modbus_stash_oom len=%u heap=%lu", len,
+            static_cast<unsigned long>(dtgFreeHeap()));
     return;
+  }
   memcpy(modbusCfgStash_, payload, len);
   modbusCfgStash_[len] = '\0';
   modbusCfgStashLen_ = len;
   modbusCfgStashed_ = true;
-#if defined(ESP32)
   DTG_LOG("Modbus cfg stashed len=%u heap before=%lu after=%lu", len,
           static_cast<unsigned long>(heapBefore),
-          static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
-#else
-  DTG_LOG("Modbus cfg stashed len=%u (awaiting caps modbus=true)", len);
-#endif
+          static_cast<unsigned long>(dtgFreeHeap()));
 }
 
 void DtgFeatureRuntime::applyStashedModbusCfg()
@@ -79,9 +75,7 @@ void DtgFeatureRuntime::setModbus(bool on)
     return;
   if (on == modbusActive_)
     return;
-#if defined(ESP32)
-  const uint32_t heapBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-#endif
+  const uint32_t heapBefore = dtgFreeHeap();
   modbusActive_ = on;
   if (on)
   {
@@ -93,11 +87,9 @@ void DtgFeatureRuntime::setModbus(bool on)
     client_->deactivateModbusRuntime();
     releaseModbusStash();
   }
-#if defined(ESP32)
   DTG_LOG("Modbus runtime %s heap before=%lu after=%lu", on ? "on" : "off",
           static_cast<unsigned long>(heapBefore),
-          static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
-#endif
+          static_cast<unsigned long>(dtgFreeHeap()));
 }
 
 void DtgFeatureRuntime::setNocode(bool on)

@@ -1,3 +1,7 @@
+#include "../dtg_config.h"
+
+#if DTG_FEATURE_MODBUS
+
 #include "modbus_downlink.h"
 
 #include "modbus_manager.h"
@@ -64,3 +68,5 @@ void ModbusDownlink::dispatch(const char *topic, const uint8_t *payload, unsigne
 }
 
 } // namespace detail
+
+#endif // DTG_FEATURE_MODBUS

@@ -5,8 +5,7 @@
 #include <vector>
 
 #include "../dtg_config.h"
-
-class Preferences;
+#include "../dtg_prefs.h"
 
 namespace detail {
 
@@ -79,6 +78,6 @@ struct ModbusWriteTagRef {
 
 bool parseModbusConfigPayload(const char *payload, size_t len, ModbusRuntimeConfig &out,
                               String &error);
-bool saveModbusConfigBlob(Preferences &prefs, const char *payload, size_t len);
+bool saveModbusConfigBlob(DtgPrefs &prefs, const char *payload, size_t len);
 
 } // namespace detail

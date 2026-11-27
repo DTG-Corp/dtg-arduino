@@ -6,6 +6,7 @@
 
 #include "dtg_gps.h"
 
+#include "dtg_core_cfg.h"
 #include "dtg_debug.h"
 
 namespace
@@ -83,6 +84,19 @@ void DtgGps::setLogCoordCallback(DTG_GpsLogCoordCallback cb)
   onLog_ = cb;
 }
 
+void DtgGps::setPublishIntervalMs(unsigned long intervalMs)
+{
+  fixedPublishIntervalMs_ = intervalMs;
+}
+
+unsigned long DtgGps::effectivePublishIntervalMs() const
+{
+  if (fixedPublishIntervalMs_ > 0)
+    return fixedPublishIntervalMs_;
+  const uint32_t hubMs = detail::HubCoreCfg::instance().periodUplink();
+  return hubMs > 0 ? static_cast<unsigned long>(hubMs) : DTG_GPS_PUBLISH_INTERVAL_MS;
+}
+
 void DtgGps::loop()
 {
   if (!initialized_)
@@ -120,7 +134,7 @@ void DtgGps::loop()
   latestSpd_ = tinyGps_.speed.isValid() ? static_cast<float>(tinyGps_.speed.kmph()) : 0.0f;
   lastValidFixMs_ = now;
 
-  if (now - lastPublishMs_ >= DTG_GPS_PUBLISH_INTERVAL_MS)
+  if (now - lastPublishMs_ >= effectivePublishIntervalMs())
   {
     lastPublishMs_ = now;
     if (onData_)

@@ -1,13 +1,13 @@
 # DTG IoT
 
-Official **Arduino / ESP32** client for **[DTG IoT Hub](https://dtgsoft.vn)**: MQTT telemetry, Hub downlink, optional Modbus RTU, no-code I/O, and Hub FOTA.
+Official **Arduino / ESP32 / ESP8266** client for **[DTG IoT Hub](https://dtgsoft.vn)**: MQTT telemetry, Hub downlink, optional Modbus RTU (ESP32), no-code I/O, and Hub FOTA.
 
-Supports **Wi-Fi** and **SIMcom A7680C-class** cellular (PPP), plus **BN-880** GPS helpers.
+Supports **Wi-Fi** (ESP32 + ESP8266) and **SIMcom A7680C-class** cellular (PPP, ESP32), plus **BN-880** GPS helpers (ESP32).
 
 | | |
 |---|---|
-| **Version** | 1.1.1 (`library.properties`) |
-| **Architectures** | `esp32` |
+| **Version** | 1.2.0 (`library.properties`) |
+| **Architectures** | `esp32`, `esp8266` |
 | **License** | MIT |
 
 ---
@@ -24,7 +24,7 @@ Supports **Wi-Fi** and **SIMcom A7680C-class** cellular (PPP), plus **BN-880** G
 
 ## Requirements
 
-- **Board:** ESP32 (Arduino-ESP32 core **3.x** recommended; cellular needs core PPP)
+- **Board:** ESP32 (Arduino-ESP32 core **3.x** recommended; cellular needs core PPP) or **ESP8266** (esp12e / NodeMCU; Wi-Fi + MQTT TLS + no-code + Hub cmd + FOTA)
 - **Arduino IDE** 2.x or **PlatformIO**
 - **Library Manager deps** (install if the IDE does not pull them automatically):
 
@@ -32,9 +32,18 @@ Supports **Wi-Fi** and **SIMcom A7680C-class** cellular (PPP), plus **BN-880** G
 |---------|----------------|
 | **PubSubClient** | Always |
 | **ArduinoJson** | Hub no-code / gateway / Modbus runtime |
-| **TinyGPSPlus** | GPS examples only |
+| **TinyGPSPlus** | GPS examples only (ESP32) |
 
-Modbus RTU is built in. It uses the RTU client of [eModbus](https://github.com/eModbus/eModbus) 1.7.4 (MIT, see `src/modbus/emodbus/license.md`), vendored under the `dtg_emodbus` namespace so it does not clash with a separately installed eModbus. No extra install is needed and AsyncTCP is no longer required.
+Modbus RTU is built in on **ESP32 only**. It uses the RTU client of [eModbus](https://github.com/eModbus/eModbus) 1.7.4 (MIT, see `src/modbus/emodbus/license.md`), vendored under the `dtg_emodbus` namespace so it does not clash with a separately installed eModbus. No extra install is needed and AsyncTCP is no longer required.
+
+### ESP8266 notes
+
+- Compile gate disables Modbus / Cellular / GPS (`DTG_FEATURE_* = 0`). Modbus profiles `#error`.
+- TLS uses **BearSSL** + NTP time sync (required for cert expiry checks unless `tlsInsecure`).
+- Credentials / Hub cfg / OTA pending state use a **LittleFS** Preferences shim (`/p/<ns>/<key>`). MQTT tokens are stored in plaintext on flash (same class of risk as ESP32 without flash encryption).
+- Soft WDT is ~3.2s — long loops (OTA) feed the watchdog; default CPU target is **160 MHz**.
+- **FOTA has no A/B rollback** on ESP8266. Prefer staged rollouts; a bad image can brick the device until serial reflash.
+- Sample PlatformIO env: `examples/ESP8266/ESP8266_WiFi_Gateway/platformio.ini.sample` (`eagle.flash.4m2m.ld` + LittleFS).
 
 ---
 
@@ -50,7 +59,7 @@ Zip install (fallback):
 2. **Sketch → Include Library → Add .ZIP Library...**
 3. Install **PubSubClient**, **ArduinoJson**, and **TinyGPSPlus** from Library Manager. Modbus works without any further library.
 
-Examples appear under **File → Examples → DTG IoT → ESP32 → ...**
+Examples appear under **File → Examples → DTG IoT → ESP32 → ...** and **ESP8266 → ...**
 
 ### PlatformIO
 
@@ -212,11 +221,20 @@ Hold **BOOT** ~20 s, or leave the device offline for `DTG_WIFI_OFFLINE_AP_MS` (d
 - Set `DTG_WIFI_AP_PSK` only as a factory seed; it is written to NVS when the slot is empty and is not re-applied on later boots.
 - Portal is at `http://192.168.4.1/` (Cache-Control: no-store). Change primary/backup STA credentials there.
 
-### TLS / OTA
+### TLS / OTA (Baseline production)
 
 - MQTT 8883 and HTTPS OTA share `DTG_TLS_CA_BUNDLE` (or `setCaCert()`).
-- Hub `start_ota` `checksum` (`sha256:<hex>`) and `size` are enforced. Mismatch publishes `ota_status` `failed` / `checksum_mismatch` and does **not** reboot.
-- Lab only: `#define DTG_OTA_TLS_INSECURE 1` in `build_opt.h` (never ship).
+- Hub `start_ota` requires HTTPS URL and `checksum` (`sha256:<64 hex>`). Empty/invalid checksum or `http://` → `failed` / `bad_checksum` or `http_not_allowed` (no reboot).
+- Download supports HTTP `Range` resume across transient PPP drops (`DTG_OTA_RESUME_ATTEMPTS`).
+- After flash the device reports `installing`, reboots, then self-tests: MQTT reconnect confirms the image (`success`) or timeout rolls back (`rolled_back`). Requires dual-OTA partitions + `CONFIG_APP_ROLLBACK_ENABLE`.
+- Override reported `up/info` fw with `dtg.setFirmwareVersion("1.2.0")` (sketch `#define DTG_FIRMWARE_VERSION` does not reach library `.cpp`).
+- Lab only: `#define DTG_OTA_TLS_INSECURE 1` / `DTG_OTA_ALLOW_HTTP 1` in `build_opt.h` (never ship).
+
+### Uplink period (web → device)
+
+- Hub UI sets gateway `periodUplinkMs`; MQTT `down/cfg` actions `set_period_uplink` / `full_sync.periodUplink`.
+- Library core (`dtg_core_cfg`) always subscribes `down/cfg` — works with or without no-code GPIO.
+- `DTG_EVERY(DTG_PERIOD_UPLINK)`, no-code sampling, and `DtgGps` (default) follow that period. `DtgGps::setPublishIntervalMs(ms)` freezes GPS cadence.
 
 ### API notes
 

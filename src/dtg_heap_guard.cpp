@@ -6,13 +6,10 @@
 #include "dtg_debug.h"
 #include "dtg_heap_guard_logic.h"
 #include "dtg_modem_lifecycle.h"
+#include "dtg_platform.h"
+#include "dtg_prefs.h"
 
-#include <Preferences.h>
-#include <esp_heap_caps.h>
-#include <esp_task_wdt.h>
 #include <time.h>
-
-#if defined(ESP32)
 
 namespace
 {
@@ -24,34 +21,49 @@ static DtgHeapGuardLogicState s_logicState = {};
 static const char *const kNvsNs = "dtg_heap";
 static const char *const kCooldownKey = "gr_u32";
 static const uint32_t kCooldownNoTimeMagic = 0xFFFFFFFFu;
+/** 0 = not loaded this boot; 1 = s_cachedStamp valid. */
+static int8_t s_cooldownLoaded = 0;
+static uint32_t s_cachedStamp = 0;
 
 static void persistGuardRestartCooldown()
 {
-  Preferences prefs;
+  DtgPrefs prefs;
   if (!prefs.begin(kNvsNs, false))
     return;
   const time_t now = time(nullptr);
-  const uint32_t stamp =
+  s_cachedStamp =
       (now > 100000) ? static_cast<uint32_t>(now) : kCooldownNoTimeMagic;
-  prefs.putUInt(kCooldownKey, stamp);
+  prefs.putUInt(kCooldownKey, s_cachedStamp);
   prefs.end();
+  s_cooldownLoaded = 1;
 }
 
 static bool cooldownActive(unsigned long nowMs)
 {
-  Preferences prefs;
-  if (!prefs.begin(kNvsNs, true))
+  // RW begin creates empty ns — RO begin ERROR-logs NOT_FOUND on ESP32 NVS.
+  // Cache stamp so tele/snap (~60s) does not re-open store.
+  if (s_cooldownLoaded == 0)
+  {
+    DtgPrefs prefs;
+    if (prefs.begin(kNvsNs, false))
+    {
+      s_cachedStamp = prefs.getUInt(kCooldownKey, 0);
+      prefs.end();
+    }
+    else
+    {
+      s_cachedStamp = 0;
+    }
+    s_cooldownLoaded = 1;
+  }
+  if (s_cachedStamp == 0)
     return false;
-  const uint32_t stamp = prefs.getUInt(kCooldownKey, 0);
-  prefs.end();
-  if (stamp == 0)
-    return false;
-  if (stamp == kCooldownNoTimeMagic)
+  if (s_cachedStamp == kCooldownNoTimeMagic)
     return nowMs < DTG_HEAP_GUARD_COOLDOWN_MS;
   const time_t now = time(nullptr);
   if (now <= 100000)
     return nowMs < DTG_HEAP_GUARD_COOLDOWN_MS;
-  return (static_cast<uint32_t>(now) - stamp) <
+  return (static_cast<uint32_t>(now) - s_cachedStamp) <
          (DTG_HEAP_GUARD_COOLDOWN_MS / 1000UL);
 }
 
@@ -82,8 +94,8 @@ bool dtgHeapGuardShouldDefer(unsigned long nowMs)
 void dtgHeapGuardCheck(unsigned long nowMs)
 {
   const bool defer = dtgHeapGuardShouldDefer(nowMs);
-  const uint32_t freeHeap = ESP.getFreeHeap();
-  const uint32_t largestBlk = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  const uint32_t freeHeap = dtgFreeHeap();
+  const uint32_t largestBlk = dtgLargestFreeBlock();
   const bool low = dtgHeapGuardIsLow(freeHeap, largestBlk, DTG_HEAP_GUARD_MIN_FREE_BYTES,
                                     DTG_HEAP_GUARD_MIN_BLOCK_BYTES);
   bool shouldRestart = false;
@@ -99,17 +111,7 @@ void dtgHeapGuardCheck(unsigned long nowMs)
     s_prepareHandler();
   else
     dtgInvokeModemPrepareForRestart();
-  esp_task_wdt_reset();
+  dtgWdtFeed();
   delay(500);
-  ESP.restart();
+  dtgRestart();
 }
-
-#else
-
-void dtgHeapGuardSetDeferPredicate(DtgHeapGuardDeferFn fn) { (void)fn; }
-void dtgHeapGuardSetPrepareRestartHandler(DtgHeapGuardPrepareRestartFn fn) { (void)fn; }
-void dtgHeapGuardSetOtaInProgress(bool inProgress) { (void)inProgress; }
-bool dtgHeapGuardShouldDefer(unsigned long) { return true; }
-void dtgHeapGuardCheck(unsigned long) {}
-
-#endif

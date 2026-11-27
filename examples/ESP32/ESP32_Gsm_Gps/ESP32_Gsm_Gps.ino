@@ -50,12 +50,16 @@ void setup()
 
   dtg.setUseGoogleDns(false);
   dtg.setLogStream(&Serial);
+  dtg.setFirmwareVersion(DTG_FIRMWARE_VERSION);
 
   // dtg.beginCellular(APN, TX_PIN, RX_PIN, RST_PIN) - start modem + MQTT.
   dtg.beginCellular(CELLULAR_APN, MODEM_TX_PIN, MODEM_RX_PIN, MODEM_RST_PIN);
+  // Hub OTA + periodUplink (down/cfg always subscribed by library core).
+  dtg.enableHubCmd();
 
   gps.setDataCallback(onGpsSample);
   gps.setLogCoordCallback(onLogCoords);
+  // Default publish interval follows Hub periodUplink; override with setPublishIntervalMs(ms).
   gps.begin(GPS_RX_PIN, GPS_TX_PIN, LOG_BUTTON_PIN);
 }
 

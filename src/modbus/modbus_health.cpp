@@ -1,3 +1,7 @@
+#include "../dtg_config.h"
+
+#if DTG_FEATURE_MODBUS
+
 #include "modbus_health.h"
 
 #include <ArduinoJson.h>
@@ -82,3 +86,5 @@ void ModbusHealth::maybePublish(DtgClient *client, const ModbusRuntimeConfig &cf
 }
 
 } // namespace detail
+
+#endif // DTG_FEATURE_MODBUS

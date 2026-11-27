@@ -1,12 +1,20 @@
 /**
  * @file dtg_wifi_provision.h
- * @brief SoftAP dtg-gw-* + local HTTP portal for Wi-Fi primary/backup (ESP32).
+ * @brief SoftAP dtg-gw-* + local HTTP portal for Wi-Fi primary/backup.
  */
 #pragma once
 
 #include <Arduino.h>
+
+#if defined(ESP8266)
+#include <ESP8266WebServer.h>
+#include <ESP8266WiFi.h>
+using DtgWebServer = ESP8266WebServer;
+#else
 #include <WebServer.h>
 #include <WiFi.h>
+using DtgWebServer = WebServer;
+#endif
 
 #include "dtg_wifi_store.h"
 
@@ -54,7 +62,7 @@ private:
   static bool constantTimeEq(const char *a, const char *b);
 
   DtgWiFi *owner_ = nullptr;
-  WebServer server_{80};
+  DtgWebServer server_{80};
   DtgWifiState state_ = DtgWifiState::StaPrimary;
 
   uint8_t bootPin_ = 0;

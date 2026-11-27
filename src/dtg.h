@@ -22,6 +22,7 @@
 #include "dtg_sketch_log.h"
 #include "dtg_client.h"
 #include "dtg_hub_cfg.h"
+#include "dtg_core_cfg.h"
 #include "dtg_feature_runtime.h"
 #include "dtg_hub_cmd.h"
 #if DTG_FEATURE_NOCODE

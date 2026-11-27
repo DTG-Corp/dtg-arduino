@@ -3,10 +3,10 @@
  */
 #include "dtg_hub_cfg.h"
 
-#include <Preferences.h>
-#include <cstring>
-
 #include "dtg_config.h"
+#include "dtg_prefs.h"
+
+#include <cstring>
 
 static void copyCapped(char *dst, size_t dstMax, const char *src)
 {
@@ -19,7 +19,7 @@ static void copyCapped(char *dst, size_t dstMax, const char *src)
   dst[dstMax - 1] = '\0';
 }
 
-static bool readStr(Preferences &prefs, const char *key, char *out, size_t outMax)
+static bool readStr(DtgPrefs &prefs, const char *key, char *out, size_t outMax)
 {
   if (!prefs.isKey(key))
   {
@@ -67,8 +67,9 @@ bool dtgHubCfgLoad(DtgHubCfg &out, const DtgHubCfg *defaults)
     out.enableDebug = defaults->enableDebug;
   }
 
-  Preferences prefs;
-  if (!prefs.begin(DTG_CFG_NVS_NS, true))
+  // RW begin: RO begin ERROR-logs NOT_FOUND when dtg_cfg was never created.
+  DtgPrefs prefs;
+  if (!prefs.begin(DTG_CFG_NVS_NS, false))
   {
     out.loaded = false;
     return false;
@@ -109,7 +110,7 @@ bool dtgHubCfgSaveCredentials(const char *user, const char *pass, uint32_t versi
   {
     return false;
   }
-  Preferences prefs;
+  DtgPrefs prefs;
   if (!prefs.begin(DTG_CFG_NVS_NS, false))
   {
     return false;

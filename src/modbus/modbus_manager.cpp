@@ -2,33 +2,29 @@
  * @file modbus_manager.cpp
  * @brief Modbus RTU runtime manager with config persistence, scheduling, and telemetry publishing.
  */
-#include "modbus_manager.h"
+#include "../dtg_config.h"
 
 #if DTG_FEATURE_MODBUS
 
+#include "modbus_manager.h"
+
 #include "../dtg_client.h"
-#include "../dtg_config.h"
 #include "../dtg_debug.h"
 
+#include "../dtg_prefs.h"
+
 #include <ArduinoJson.h>
-#include <Preferences.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace detail {
 
 namespace {
 constexpr size_t kModbusCfgMax = DTG_MODBUS_CFG_BUF_MAX;
-static char *s_modbusCfgBuf = nullptr;
-static Preferences s_modbusPrefs;
+static DtgPrefs s_modbusPrefs;
 static bool s_loggedFirstPoll = false;
 static bool s_loggedFirstResult = false;
-
-bool ensureModbusCfgBuf()
-{
-  if (!s_modbusCfgBuf)
-    s_modbusCfgBuf = static_cast<char *>(malloc(kModbusCfgMax));
-  return s_modbusCfgBuf != nullptr;
-}
+constexpr uint32_t kPersistRetryMs = 5000;
 
 void copyModbusAlias(char *dst, size_t dstLen, const char *src) {
   if (!dst || dstLen == 0)
@@ -51,35 +47,41 @@ ModbusManager &ModbusManager::instance() {
 
 void ModbusManager::attach(DtgClient *client) {
   client_ = client;
-  if (!ensureModbusCfgBuf())
-    return;
   if (!completedLock_)
     completedLock_ = xSemaphoreCreateMutex();
   s_modbusPrefs.begin("dtg_modbus", false);
   appliedVersion_ = s_modbusPrefs.getUInt("cfg_ver", 0);
-  loadPersistedConfig();
+  persistLoadPending_ = !loadPersistedConfig();
+  nextPersistRetryMs_ = 0;
 }
 
 bool ModbusManager::loadPersistedConfig() {
-  if (!ensureModbusCfgBuf())
-    return false;
   const size_t n = s_modbusPrefs.getBytesLength("cfg");
   if (n == 0 || n >= kModbusCfgMax)
+    return true; // nothing to load (or corrupt size) — not a pending OOM
+  char *buf = static_cast<char *>(malloc(n + 1));
+  if (!buf) {
+    DTG_LOG("modbus_cfg_load_oom len=%u", (unsigned)n);
     return false;
-  if (s_modbusPrefs.getBytes("cfg", s_modbusCfgBuf, n) != n)
-    return false;
-  s_modbusCfgBuf[n] = '\0';
+  }
+  if (s_modbusPrefs.getBytes("cfg", buf, n) != n) {
+    free(buf);
+    return true;
+  }
+  buf[n] = '\0';
 
   ModbusRuntimeConfig parsed;
   String error;
-  if (!parseModbusConfigPayload(s_modbusCfgBuf, n, parsed, error)) {
+  if (!parseModbusConfigPayload(buf, n, parsed, error)) {
+    free(buf);
     DTG_LOG("Modbus persisted cfg parse failed: %s", error.c_str());
-    return false;
+    return true;
   }
+  free(buf);
 
   if (!applyConfig(parsed, error)) {
     DTG_LOG("Modbus persisted cfg apply failed: %s", error.c_str());
-    return false;
+    return true;
   }
 
   DTG_LOG("Modbus persisted cfg loaded v%u", (unsigned)cfg_.version);
@@ -204,13 +206,10 @@ void ModbusManager::configCb(const char *topic, const uint8_t *payload, unsigned
   (void)user;
   if (!payload || len == 0)
     return;
-  if (!ensureModbusCfgBuf())
-    return;
   if (len >= kModbusCfgMax)
     len = kModbusCfgMax - 1;
-  memcpy(s_modbusCfgBuf, payload, len);
-  s_modbusCfgBuf[len] = '\0';
-  instance().onCfgPayload(s_modbusCfgBuf, len);
+  // ArduinoJson 7 copies strings from const input; saveModbusConfigBlob runs before any publish.
+  instance().onCfgPayload(reinterpret_cast<const char *>(payload), len);
 }
 
 void ModbusManager::onCfgPayload(const char *payload, unsigned int len) {
@@ -238,6 +237,7 @@ void ModbusManager::onCfgPayload(const char *payload, unsigned int len) {
 
   appliedVersion_ = parsed.version;
   s_modbusPrefs.putUInt("cfg_ver", appliedVersion_);
+  persistLoadPending_ = false;
   DTG_LOG("Modbus cfg applied v%u with %u channel(s)", (unsigned)appliedVersion_,
           (unsigned)cfg_.channels.size());
   publishCfgAck(appliedVersion_, "applied", nullptr);
@@ -285,10 +285,15 @@ void ModbusManager::enqueueCompleted(const ModbusPollRef &ref, uint32_t version,
   cr.ok = rs.ok;
   cr.isTimeout = rs.isTimeout;
   cr.isBits = rs.isBits;
-  cr.regCount = rs.regCount > 125 ? 125 : rs.regCount;
-  memcpy(cr.registers, rs.registers, (size_t)cr.regCount * sizeof(uint16_t));
-  cr.bitBytes = rs.bitBytes > 250 ? 250 : rs.bitBytes;
-  memcpy(cr.bits, rs.bits, cr.bitBytes);
+  if (rs.isBits) {
+    cr.bitBytes = rs.bitBytes > 250 ? 250 : rs.bitBytes;
+    cr.regCount = 0;
+    memcpy(cr.bits, rs.bits, cr.bitBytes);
+  } else {
+    cr.regCount = rs.regCount > 125 ? 125 : rs.regCount;
+    cr.bitBytes = 0;
+    memcpy(cr.registers, rs.registers, (size_t)cr.regCount * sizeof(uint16_t));
+  }
 
   xSemaphoreTake(completedLock_, portMAX_DELAY);
   if (completed_.size() >= DTG_MODBUS_COMPLETED_MAX)
@@ -576,7 +581,19 @@ void ModbusManager::processWriteQueue() {
 }
 
 void ModbusManager::poll() {
-  if (!client_ || cfg_.channels.empty())
+  if (!client_)
+    return;
+
+  if (persistLoadPending_) {
+    const uint32_t nowRetry = millis();
+    if ((int32_t)(nowRetry - nextPersistRetryMs_) >= 0) {
+      nextPersistRetryMs_ = nowRetry + kPersistRetryMs;
+      if (loadPersistedConfig())
+        persistLoadPending_ = false;
+    }
+  }
+
+  if (cfg_.channels.empty())
     return;
 
   drainCompleted();
@@ -642,13 +659,9 @@ void ModbusManager::applyCfgPayload(const char *payload, unsigned int len)
 {
   if (!payload || len == 0)
     return;
-  if (!ensureModbusCfgBuf())
-    return;
   if (len >= kModbusCfgMax)
     len = kModbusCfgMax - 1;
-  memcpy(s_modbusCfgBuf, payload, len);
-  s_modbusCfgBuf[len] = '\0';
-  onCfgPayload(s_modbusCfgBuf, len);
+  onCfgPayload(payload, len);
 }
 
 void ModbusManager::shutdown()

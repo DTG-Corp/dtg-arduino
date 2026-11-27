@@ -1,3 +1,6 @@
+// Portable codec (host tests + ESP32). Skipped on ESP8266 (Modbus disabled).
+#if !defined(ESP8266)
+
 #include "modbus_codec.h"
 
 #include <math.h>
@@ -134,3 +137,5 @@ bool decodeModbusBits(const uint8_t *bytes, size_t byteCount, uint16_t bitCount,
 }
 
 } // namespace detail
+
+#endif // !ESP8266

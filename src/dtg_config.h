@@ -106,6 +106,22 @@
 #endif
 #endif
 
+// ---------------------------------------------------------------------------
+// ESP8266 architecture gate (Modbus/Cellular/GPS require ESP32 peripherals)
+// ---------------------------------------------------------------------------
+#if defined(ESP8266)
+#if DTG_PROFILE_MODBUS_ONLY || DTG_PROFILE_MODBUS_CAPABLE || \
+    DTG_PROFILE_HYBRID_CAPABLE || DTG_PROFILE_HARDWARE_GATEWAY
+#error "DTG: Modbus/HYBRID/HARDWARE_GATEWAY profiles are not supported on ESP8266"
+#endif
+#undef DTG_FEATURE_MODBUS
+#define DTG_FEATURE_MODBUS 0
+#undef DTG_FEATURE_CELLULAR
+#define DTG_FEATURE_CELLULAR 0
+#undef DTG_FEATURE_GPS
+#define DTG_FEATURE_GPS 0
+#endif
+
 // MQTT PubSubClient buffer - grown lazily when modbus/nocode activate.
 #ifndef DTG_MQTT_BUFFER_CORE
 #define DTG_MQTT_BUFFER_CORE 2048
@@ -198,7 +214,7 @@
 
 // Firmware semver reported on up/info (number1.number2.number3). Override in sketch if needed.
 #ifndef DTG_FIRMWARE_VERSION
-#define DTG_FIRMWARE_VERSION "1.1.1"
+#define DTG_FIRMWARE_VERSION "1.2.0"
 #endif
 
 // tele/snap heartbeat interval (ms) before jitter.
@@ -233,8 +249,16 @@
 #ifndef DTG_BOARD_ESP32S3
 #define DTG_BOARD_ESP32S3 0
 #endif
+#ifndef DTG_BOARD_ESP8266
+#define DTG_BOARD_ESP8266 0
+#endif
 #ifndef DTG_BOARD_CELLULAR_PPP
 #define DTG_BOARD_CELLULAR_PPP 0
+#endif
+
+#if defined(ESP8266)
+#undef DTG_BOARD_ESP8266
+#define DTG_BOARD_ESP8266 1
 #endif
 
 #if DTG_BOARD_ESP32C3
@@ -247,6 +271,22 @@
 #define DTG_HEAP_GUARD_MIN_FREE_BYTES 25000
 #undef DTG_HEAP_GUARD_MIN_BLOCK_BYTES
 #define DTG_HEAP_GUARD_MIN_BLOCK_BYTES 10000
+#elif DTG_BOARD_ESP8266
+// ponytail: heap budgets measured on ESP32; re-measure on esp12e with BearSSL + MQTT.
+#undef DTG_HEAP_GUARD_MIN_FREE_BYTES
+#define DTG_HEAP_GUARD_MIN_FREE_BYTES 8192
+#undef DTG_HEAP_GUARD_MIN_BLOCK_BYTES
+#define DTG_HEAP_GUARD_MIN_BLOCK_BYTES 4096
+#undef DTG_MQTT_BUFFER_NOCODE
+#define DTG_MQTT_BUFFER_NOCODE 3072
+#undef DTG_NOCODE_CFG_BUF_MAX
+#define DTG_NOCODE_CFG_BUF_MAX 3072
+#undef DTG_MQTT_BUFFER_CORE
+#define DTG_MQTT_BUFFER_CORE 1536
+// BearSSL handshake needs higher CPU to stay under ESP8266 soft WDT (~3.2s).
+#ifndef DTG_CPU_FREQ_MHZ
+#define DTG_CPU_FREQ_MHZ 160
+#endif
 #elif DTG_BOARD_CELLULAR_PPP
 #undef DTG_HEAP_GUARD_CONSECUTIVE_CHECKS
 #define DTG_HEAP_GUARD_CONSECUTIVE_CHECKS 5
@@ -417,13 +457,13 @@
 #define DTG_MODBUS_FAIL_BACKOFF_MS 30000
 #endif
 #ifndef DTG_MODBUS_COMPLETED_MAX
-#define DTG_MODBUS_COMPLETED_MAX 32
+#define DTG_MODBUS_COMPLETED_MAX 16
 #endif
 #ifndef DTG_MODBUS_WRITE_QUEUE_MAX
 #define DTG_MODBUS_WRITE_QUEUE_MAX 8
 #endif
 #ifndef DTG_MODBUS_PENDING_MAX
-#define DTG_MODBUS_PENDING_MAX 16
+#define DTG_MODBUS_PENDING_MAX 8
 #endif
 #ifndef DTG_MODBUS_INFLIGHT_MS
 #define DTG_MODBUS_INFLIGHT_MS 3000
@@ -449,4 +489,25 @@
 /** 1 = skip HTTPS certificate verify during OTA (lab only). */
 #ifndef DTG_OTA_TLS_INSECURE
 #define DTG_OTA_TLS_INSECURE 0
+#endif
+/** 1 = allow http:// OTA URLs (lab only). Production must stay 0. */
+#ifndef DTG_OTA_ALLOW_HTTP
+#define DTG_OTA_ALLOW_HTTP 0
+#endif
+/** 1 = defer OTA image confirm until MQTT reconnects (rollback if timeout). */
+#ifndef DTG_OTA_ROLLBACK_GUARD
+#define DTG_OTA_ROLLBACK_GUARD 1
+#endif
+#if defined(ESP8266)
+// ESP8266 has no A/B OTA partitions — confirm-only; no hardware rollback.
+#undef DTG_OTA_ROLLBACK_GUARD
+#define DTG_OTA_ROLLBACK_GUARD 0
+#endif
+/** Max wait after reboot for MQTT before rolling back pending OTA image. */
+#ifndef DTG_OTA_CONFIRM_TIMEOUT_MS
+#define DTG_OTA_CONFIRM_TIMEOUT_MS (8UL * 60UL * 1000UL)
+#endif
+/** Max HTTP reconnect attempts during OTA Range resume. */
+#ifndef DTG_OTA_RESUME_ATTEMPTS
+#define DTG_OTA_RESUME_ATTEMPTS 5
 #endif

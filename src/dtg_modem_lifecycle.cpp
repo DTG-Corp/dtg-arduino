@@ -5,13 +5,14 @@
 
 #include "dtg_config.h"
 #include "dtg_debug.h"
+#include "dtg_platform.h"
 
 #if DTG_HAS_PPP
 #include <PubSubClient.h>
 #endif
+#if defined(ESP32)
 #include <driver/uart.h>
-#include <esp_system.h>
-#include <esp_task_wdt.h>
+#endif
 
 static DtgModemPrepareRestartFn s_prepareRestartHandler = nullptr;
 
@@ -47,7 +48,7 @@ static void delayWithWdt(uint32_t totalMs)
   {
     const uint32_t step = (totalMs > 200U) ? 200U : totalMs;
     delay(step);
-    esp_task_wdt_reset();
+    dtgWdtFeed();
     totalMs -= step;
   }
 }
@@ -66,7 +67,7 @@ void dtgModemApplyUartInvert(const DtgModemUartLineConfig &uartLine)
   {
     return;
   }
-
+#if defined(ESP32)
   const esp_err_t err = uart_set_line_inverse(
       static_cast<uart_port_t>(uartLine.uartNum),
       static_cast<uint32_t>(UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV));
@@ -74,6 +75,10 @@ void dtgModemApplyUartInvert(const DtgModemUartLineConfig &uartLine)
   {
     DTG_LOG("[MODEM] uart_set_line_inverse failed err=%d", static_cast<int>(err));
   }
+#else
+  (void)uartLine;
+  DTG_LOG("[MODEM] uart invert unsupported on this arch");
+#endif
 }
 
 #if DTG_HAS_PPP
@@ -281,13 +286,13 @@ bool dtgModemBootWithRetry(PPPClass &ppp, ppp_modem_model_t model,
 
 bool dtgModemIsSoftResetBoot()
 {
-  const esp_reset_reason_t reason = esp_reset_reason();
-  return reason == ESP_RST_SW || reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT ||
-         reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT;
+  const uint8_t reason = dtgResetReason();
+  return reason == DTG_RST_SW || reason == DTG_RST_PANIC || reason == DTG_RST_INT_WDT ||
+         reason == DTG_RST_TASK_WDT || reason == DTG_RST_WDT;
 }
 
 void dtgModemLogResetReason()
 {
-  const esp_reset_reason_t reason = esp_reset_reason();
-  DTG_LOG("[MODEM] esp_reset_reason=%d sdk=%s", static_cast<int>(reason), ESP.getSdkVersion());
+  DTG_LOG("[MODEM] reset_reason=%u sdk=%s", static_cast<unsigned>(dtgResetReason()),
+          ESP.getSdkVersion());
 }

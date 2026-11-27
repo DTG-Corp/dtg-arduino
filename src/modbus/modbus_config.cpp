@@ -1,7 +1,12 @@
+#include "../dtg_config.h"
+
+#if DTG_FEATURE_MODBUS
+
 #include "modbus_config.h"
 
+#include "../dtg_prefs.h"
+
 #include <ArduinoJson.h>
-#include <Preferences.h>
 #include <string.h>
 
 #include "../dtg_pin.h"
@@ -265,10 +270,12 @@ bool parseModbusConfigPayload(const char *payload, size_t len, ModbusRuntimeConf
   return true;
 }
 
-bool saveModbusConfigBlob(Preferences &prefs, const char *payload, size_t len) {
+bool saveModbusConfigBlob(DtgPrefs &prefs, const char *payload, size_t len) {
   if (!payload || len == 0)
     return false;
   return prefs.putBytes("cfg", payload, len) == len;
 }
 
 } // namespace detail
+
+#endif // DTG_FEATURE_MODBUS

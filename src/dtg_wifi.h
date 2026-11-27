@@ -1,12 +1,19 @@
 /**
  * @file dtg_wifi.h
- * @brief ESP32 Wi-Fi transport for DTG IoT Hub (TLS 8883 or plain 1883).
+ * @brief Wi-Fi transport for DTG IoT Hub (TLS 8883 or plain 1883).
+ * ESP32: mbedTLS WiFiClientSecure. ESP8266: BearSSL WiFiClientSecure.
  */
 #pragma once
 
+#if defined(ESP8266)
+#include <ESP8266WiFi.h>
+#include <WiFiClient.h>
+#include <WiFiClientSecure.h>
+#else
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
+#endif
 
 #include "dtg_client.h"
 #include "dtg_wifi_provision.h"
@@ -43,6 +50,14 @@ private:
 
   unsigned long staFailSinceMs_ = 0;
   bool dnsApplied_ = false;
+#if defined(ESP8266)
+  bool ntpStarted_ = false;
+  bool trustAnchorsReady_ = false;
+  BearSSL::X509List *trustAnchors_ = nullptr;
+
+  void ensureTrustAnchors();
+  void releaseTrustAnchors();
+#endif
 
   void installWifiRuntimeProvider();
   void maintainSta(unsigned long nowMs);

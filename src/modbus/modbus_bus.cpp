@@ -1,9 +1,9 @@
-#include "modbus_bus.h"
-#include "modbus_codec.h"
-
 #include "../dtg_config.h"
 
 #if DTG_FEATURE_MODBUS
+
+#include "modbus_bus.h"
+#include "modbus_codec.h"
 
 #include "emodbus/ModbusClientRTU.h"
 #include "emodbus/ModbusError.h"

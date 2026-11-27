@@ -21,7 +21,6 @@
 #include "../dtg_config.h"
 
 class DtgClient;
-class Preferences;
 
 namespace detail {
 
@@ -58,10 +57,14 @@ private:
     bool ok = false;
     bool isTimeout = false;
     bool isBits = false;
-    uint16_t registers[125] = {};
     uint8_t regCount = 0;
-    uint8_t bits[250] = {};
     uint8_t bitBytes = 0;
+    union {
+      uint16_t registers[125];
+      uint8_t bits[250];
+    };
+
+    CompletedRead() : registers{} {}
   };
 
   struct PendingWriteJob {
@@ -87,6 +90,8 @@ private:
   ModbusScheduler scheduler_;
   ModbusHealth health_;
   uint32_t appliedVersion_ = 0;
+  bool persistLoadPending_ = false;
+  uint32_t nextPersistRetryMs_ = 0;
 
   PendingWriteJob writeQueue_[DTG_MODBUS_WRITE_QUEUE_MAX];
   size_t writeHead_ = 0;

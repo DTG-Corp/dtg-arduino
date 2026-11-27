@@ -32,6 +32,8 @@ setMqttBufferSize	KEYWORD2
 setDefaultDeviceAlias	KEYWORD2
 setPeriodUplink	KEYWORD2
 periodUplink	KEYWORD2
+setFirmwareVersion	KEYWORD2
+setPublishIntervalMs	KEYWORD2
 enableWatchdog	KEYWORD2
 enableHubCmd	KEYWORD2
 enableNoCodeIo	KEYWORD2

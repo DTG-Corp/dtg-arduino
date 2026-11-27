@@ -7,19 +7,23 @@
 #if DTG_FEATURE_NOCODE
 
 #include "dtg_client.h"
+#include "dtg_core_cfg.h"
 #include "dtg_debug.h"
-#include "dtg_hub_cfg.h"
 #include "dtg_ota.h"
 #include "dtg_modem_lifecycle.h"
 #include "dtg_pin.h"
 
+#include "dtg_platform.h"
+#include "dtg_prefs.h"
+
 #include <ArduinoJson.h>
-#include <Preferences.h>
 #include <ctype.h>
-#include <esp_task_wdt.h>
-#include <soc/soc_caps.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(ESP32)
+#include <soc/soc_caps.h>
+#endif
 
 namespace detail
 {
@@ -67,46 +71,20 @@ constexpr uint32_t kDefaultPwmFreq = 5000;
 constexpr uint8_t kDefaultPwmResolution = 8;
 
 Slot slots[MAX_SLOTS];
-static Preferences prefs;
+static DtgPrefs prefs;
 static uint32_t appliedVersion = 0;
 static bool prefsOpen = false;
-
-// ponytail: gateway-wide uplink cadence; Hub overrides via down/cfg periodUplink
-static constexpr uint32_t kPeriodUplinkDefaultMs = DTG_PERIOD_UPLINK_DEFAULT_MS;
-static constexpr uint32_t kPeriodUplinkMinMs = 1000U;
-static constexpr uint32_t kPeriodUplinkMaxMs = 3600000U;
-static uint32_t periodUplinkMs = kPeriodUplinkDefaultMs;
-
-static uint32_t clampPeriodUplink(uint32_t ms)
-{
-  if (ms < kPeriodUplinkMinMs)
-    return kPeriodUplinkMinMs;
-  if (ms > kPeriodUplinkMaxMs)
-    return kPeriodUplinkMaxMs;
-  return ms;
-}
-
-static void persistPeriodUplink(uint32_t ms)
-{
-  if (prefsOpen)
-  {
-    prefs.putUInt("pup", ms);
-    return;
-  }
-  Preferences p;
-  if (!p.begin("dtg_cfg", false))
-    return;
-  p.putUInt("pup", ms);
-  p.end();
-}
+#if defined(ESP8266)
+// ponytail: ESP8266 analogWriteFreq is global — last PWM slot wins frequency.
+static uint32_t s_esp8266PwmFreq = 0;
+#endif
 
 static constexpr size_t kCfgPayloadMax = DTG_NOCODE_CFG_BUF_MAX;
-static char s_cfgPayloadCopy[kCfgPayloadMax];
-static JsonDocument s_cfgJsonDoc;
-static JsonDocument s_otaCmdDoc;
-static JsonDocument s_rebootCmdDoc;
-static Slot s_fullSyncScratch[MAX_SLOTS];
 static DTG_OtaStartHandler s_otaStartHandler = nullptr;
+#if !DTG_FEATURE_HUB_CMD
+// Keep OTA doc static: DTG_OtaStartHandler may retain jobId/url pointers past the call.
+static JsonDocument s_otaCmdDoc;
+#endif
 
 struct TeleBatchEntry
 {
@@ -118,6 +96,7 @@ static TeleBatchEntry s_teleBatch[DTG_TELE_BATCH_MAX];
 static int s_teleBatchCount = 0;
 static uint32_t s_teleBatchWindowStartMs = 0;
 
+#if defined(ESP32)
 static bool isLedcChannelInUse(uint8_t ch)
 {
   for (int i = 0; i < MAX_SLOTS; i++)
@@ -137,6 +116,7 @@ static uint8_t allocLedcChannel()
   }
   return kLedcChannelFree;
 }
+#endif
 
 static void releasePwm(Slot &s)
 {
@@ -146,7 +126,9 @@ static void releasePwm(Slot &s)
     s.ledcChannel = kLedcChannelFree;
     return;
   }
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
+#if defined(ESP8266)
+  analogWrite(s.gpio, 0);
+#elif ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcDetach(s.gpio);
 #else
   ledcDetachPin(s.gpio);
@@ -324,6 +306,27 @@ static bool attachAnalogPwm(Slot &s)
   if (s.pwmAttached)
     releasePwm(s);
 
+#if defined(ESP8266)
+  uint8_t res = s.pwmResolution > 0 ? s.pwmResolution : kDefaultPwmResolution;
+  if (res > 10)
+    res = 10;
+  const uint32_t freq = s.pwmFreq > 0 ? s.pwmFreq : kDefaultPwmFreq;
+  if (s_esp8266PwmFreq != 0 && s_esp8266PwmFreq != freq)
+  {
+    DTG_LOG("[PWM] ESP8266 global freq conflict old=%lu new=%lu (last wins)",
+            static_cast<unsigned long>(s_esp8266PwmFreq),
+            static_cast<unsigned long>(freq));
+  }
+  s_esp8266PwmFreq = freq;
+  analogWriteRange((1u << res) - 1u);
+  analogWriteFreq(freq);
+  pinMode(s.gpio, OUTPUT);
+  s.ledcChannel = 0;
+  s.pwmAttached = true;
+  DTG_LOG("[PWM] GPIO%d esp8266 freq=%lu res=%u", (int)s.gpio,
+          static_cast<unsigned long>(freq), (unsigned)res);
+  return true;
+#else
   uint8_t ch = allocLedcChannel();
   if (ch == kLedcChannelFree)
   {
@@ -339,8 +342,6 @@ static bool attachAnalogPwm(Slot &s)
   }
   s.ledcChannel = ch;
 #else
-  // ledcSetup returns the actual frequency configured; 0 means the freq/resolution
-  // pair is invalid for this SoC (e.g. high resolution + high frequency). Fall back.
   double actualFreq = ledcSetup(ch, s.pwmFreq, s.pwmResolution);
   if (actualFreq == 0)
   {
@@ -355,6 +356,7 @@ static bool attachAnalogPwm(Slot &s)
   DTG_LOG("[PWM] GPIO%d ch=%u freq=%lu res=%u", (int)s.gpio, (unsigned)ch,
              (unsigned long)s.pwmFreq, (unsigned)s.pwmResolution);
   return true;
+#endif
 }
 
 static void applyHardware(Slot &s)
@@ -484,7 +486,9 @@ static bool writeAnalogPwm(Slot &s, int duty)
     return false;
   if (!s.pwmAttached && !attachAnalogPwm(s))
     return false;
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
+#if defined(ESP8266)
+  analogWrite(s.gpio, duty);
+#elif ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWrite(s.gpio, duty);
 #else
   if (s.ledcChannel != kLedcChannelFree)
@@ -555,22 +559,25 @@ void HubNoCodeIo::loadVersion()
   prefs.begin("dtg_cfg", false);
   prefsOpen = true;
   appliedVersion = prefs.getUInt("ver", 0);
-  periodUplinkMs = clampPeriodUplink(prefs.getUInt("pup", kPeriodUplinkDefaultMs));
 }
 
 void HubNoCodeIo::saveVersion(uint32_t v)
 {
+  // Never lower appliedVersion — stale retained full_sync must not rewind.
+  if (v < appliedVersion)
+    return;
   appliedVersion = v;
   prefs.putUInt("ver", v);
 }
 
-uint32_t HubNoCodeIo::periodUplink() const { return periodUplinkMs; }
+uint32_t HubNoCodeIo::periodUplink() const
+{
+  return HubCoreCfg::instance().periodUplink();
+}
 
 void HubNoCodeIo::setPeriodUplink(uint32_t ms)
 {
-  periodUplinkMs = clampPeriodUplink(ms);
-  persistPeriodUplink(periodUplinkMs);
-  DTG_LOG("[CFG] periodUplink=%u", (unsigned)periodUplinkMs);
+  HubCoreCfg::instance().setPeriodUplink(ms);
 }
 
 bool HubNoCodeIo::publishAck(uint32_t version, const char *status, const char *dsId,
@@ -672,47 +679,18 @@ void HubNoCodeIo::onCfgPayload(const char *payload, unsigned int len)
   if (!client_)
     return;
 
-  s_cfgJsonDoc.clear();
-  DeserializationError derr = deserializeJson(s_cfgJsonDoc, payload, len);
+  JsonDocument doc;
+  DeserializationError derr = deserializeJson(doc, payload, len);
   if (derr)
   {
     publishAck(0, "error", "", "json_parse");
     return;
   }
-  JsonObject root = s_cfgJsonDoc.as<JsonObject>();
+  JsonObject root = doc.as<JsonObject>();
   const char *action = root["action"] | "";
   DTG_LOG("[CFG] rx action=%s", action ? action : "");
 
-  if (strcasecmp(action, "set_mqtt_credential") == 0)
-  {
-    uint32_t ver = root["version"] | 0;
-    const char *user = root["mqttUser"] | "";
-    const char *pass = root["mqttPass"] | "";
-    if (!user[0] || !pass[0])
-    {
-      publishAck(ver, "error", "", "missing_credential");
-      return;
-    }
-    if (!dtgHubCfgSaveCredentials(user, pass, ver))
-    {
-      publishAck(ver, "error", "", "nvs_write");
-      return;
-    }
-    client_->updateMqttCredentials(user, pass);
-    publishAck(ver, "ok", "", "credential_rotated");
-    return;
-  }
-
-  if (strcasecmp(action, "set_period_uplink") == 0)
-  {
-    uint32_t ver = root["version"] | 0;
-    uint32_t ms = root["periodUplink"] | kPeriodUplinkDefaultMs;
-    setPeriodUplink(ms);
-    if (ver > appliedVersion)
-      saveVersion(ver);
-    publishAck(ver, "ok", "", "period_uplink");
-    return;
-  }
+  // set_period_uplink / set_mqtt_credential handled by HubCoreCfg before this callback.
 
   if (strcasecmp(action, "set_datastream") == 0)
   {
@@ -779,8 +757,8 @@ void HubNoCodeIo::onCfgPayload(const char *payload, unsigned int len)
       publishAck(ver, "ignored", "", "stale_version");
       return;
     }
-    if (!root["periodUplink"].isNull())
-      setPeriodUplink(root["periodUplink"] | kPeriodUplinkDefaultMs);
+    // periodUplink already applied by HubCoreCfg (version-gated).
+    // Pass 1: validate only (keep live slots on any error). Pass 2: apply.
     int n = 0;
     const char *err = nullptr;
     JsonArray streams = root["streams"];
@@ -791,7 +769,8 @@ void HubNoCodeIo::onCfgPayload(const char *payload, unsigned int len)
         err = "max_slots";
         break;
       }
-      const char *e = parseSetInto(s, s_fullSyncScratch[n]);
+      Slot tmp;
+      const char *e = parseSetInto(s, tmp);
       if (e)
       {
         err = e;
@@ -805,11 +784,22 @@ void HubNoCodeIo::onCfgPayload(const char *payload, unsigned int len)
       return;
     }
     clearAllSlots();
-    for (int i = 0; i < n; i++)
+    int applied = 0;
+    for (JsonObject s : streams)
     {
-      memcpy(&slots[i], &s_fullSyncScratch[i], sizeof(Slot));
-      applyHardware(slots[i]);
-      applyDesiredOutput(slots[i]);
+      if (applied >= n)
+        break;
+      const char *e = parseSetInto(s, slots[applied]);
+      if (e)
+      {
+        // ponytail: second pass should match first; clear rather than half-apply.
+        clearAllSlots();
+        publishAck(ver, "error", "", e);
+        return;
+      }
+      applyHardware(slots[applied]);
+      applyDesiredOutput(slots[applied]);
+      applied++;
     }
     saveVersion(ver);
     publishAck(ver, "ok", "", "");
@@ -842,17 +832,17 @@ void HubNoCodeIo::handleDownlinkCommand(const char *topic, const uint8_t *payloa
 
   if (length > 0 && payload[0] == '{')
   {
-    s_cfgJsonDoc.clear();
-    DeserializationError derr = deserializeJson(s_cfgJsonDoc, payload, length);
+    JsonDocument envDoc;
+    DeserializationError derr = deserializeJson(envDoc, payload, length);
     if (!derr)
     {
-      const char *id = s_cfgJsonDoc["id"] | "";
+      const char *id = envDoc["id"] | "";
       if (id[0])
       {
         strncpy(cmdIdBuf, id, sizeof(cmdIdBuf) - 1);
         cmdIdBuf[sizeof(cmdIdBuf) - 1] = 0;
       }
-      if (copyEnvelopeFieldValue(s_cfgJsonDoc["v"], valueBuf, sizeof(valueBuf)))
+      if (copyEnvelopeFieldValue(envDoc["v"], valueBuf, sizeof(valueBuf)))
       {
         cmdPayload = reinterpret_cast<const uint8_t *>(valueBuf);
         cmdLen = static_cast<unsigned int>(strlen(valueBuf));
@@ -924,16 +914,25 @@ void HubNoCodeIo::pollUplink()
   {
     if (!slots[i].active || slots[i].direction != 0)
       continue;
-    if (now - slots[i].lastReadMs < periodUplinkMs)
+    if (now - slots[i].lastReadMs < HubCoreCfg::instance().periodUplink())
       continue;
 
     float rawF = 0;
     if (slots[i].protocol == 0 && slots[i].gpio >= 0)
       rawF = (float)digitalRead(slots[i].gpio);
     else if (slots[i].protocol == 1 && slots[i].gpio >= 0)
-      // Keep raw ADC counts; engineering conversion is done via scale/offset
-      // (set by the Hub) to preserve backward-compatible telemetry semantics.
+    {
+      // Keep raw ADC counts; engineering conversion is done via scale/offset.
+#if defined(ESP8266)
+      if (slots[i].gpio != 17 && slots[i].gpio != A0)
+      {
+        DTG_LOG("[ADC] ESP8266 only A0/17 supported gpio=%d", (int)slots[i].gpio);
+        slots[i].lastReadMs = now;
+        continue;
+      }
+#endif
       rawF = (float)analogRead(slots[i].gpio);
+    }
     else
     {
       slots[i].lastReadMs = now;
@@ -953,12 +952,15 @@ void HubNoCodeIo::pollUplink()
 
 void HubNoCodeIo::configCb(const char *, const uint8_t *payload, unsigned int len, void *)
 {
-  unsigned int n = len;
-  if (n >= kCfgPayloadMax)
-    n = kCfgPayloadMax - 1;
-  memcpy(s_cfgPayloadCopy, payload, n);
-  s_cfgPayloadCopy[n] = 0;
-  instance().onCfgPayload(s_cfgPayloadCopy, n);
+  if (!payload || len == 0)
+    return;
+  if (len >= kCfgPayloadMax)
+  {
+    instance().publishAck(0, "error", "", "json_parse");
+    return;
+  }
+  // ArduinoJson 7 always copies strings from const char* input (no zero-copy).
+  instance().onCfgPayload(reinterpret_cast<const char *>(payload), len);
 }
 
 void HubNoCodeIo::commandCb(const char *deviceAlias, const char *streamId, const uint8_t *payload,
@@ -1001,6 +1003,7 @@ void HubNoCodeIo::commandCb(const char *deviceAlias, const char *streamId, const
     {
       DTG_LOG("[OTA] invoking custom handler jobId=%s", jobId);
       s_otaStartHandler(jobId, url);
+      // Keep s_otaCmdDoc alive: custom handler may retain jobId/url pointers.
     }
     else
     {
@@ -1009,6 +1012,7 @@ void HubNoCodeIo::commandCb(const char *deviceAlias, const char *streamId, const
       DTG_LOG("[OTA] invoking built-in hubOtaPerformFromUrl jobId=%s", jobId);
       (void)hubOtaPerformFromUrl(self.client_->mqtt, self.client_->topicPrefix(), jobId, url,
                                  checksum, size, self.client_->caCert());
+      s_otaCmdDoc.clear();
     }
     return;
   }
@@ -1021,20 +1025,20 @@ void HubNoCodeIo::commandCb(const char *deviceAlias, const char *streamId, const
       DTG_LOG("[REBOOT] rejected len=%u", static_cast<unsigned int>(len));
       return;
     }
-    s_rebootCmdDoc.clear();
-    DeserializationError derr = deserializeJson(s_rebootCmdDoc, payload, len);
+    JsonDocument rebootDoc;
+    DeserializationError derr = deserializeJson(rebootDoc, payload, len);
     if (derr)
     {
       DTG_LOG("[REBOOT] JSON parse error: %s", derr.c_str());
       return;
     }
-    const char *action = s_rebootCmdDoc["action"] | "";
+    const char *action = rebootDoc["action"] | "";
     if (action[0] && strcasecmp(action, "reboot") != 0)
     {
       DTG_LOG("[REBOOT] ignored action=%s", action);
       return;
     }
-    const char *cmdId = s_rebootCmdDoc["id"] | "";
+    const char *cmdId = rebootDoc["id"] | "";
     if (!cmdId[0])
     {
       DTG_LOG("[REBOOT] missing id");
@@ -1044,10 +1048,10 @@ void HubNoCodeIo::commandCb(const char *deviceAlias, const char *streamId, const
     self.publishCmdAck(cmdId, "reboot", "ok", 1);
     self.client_->mqtt.loop();
     delay(150);
-    esp_task_wdt_reset();
+    dtgWdtFeed();
     dtgInvokeModemPrepareForRestart();
-    esp_task_wdt_reset();
-    ESP.restart();
+    dtgWdtFeed();
+    dtgRestart();
     return;
   }
 #endif // !DTG_FEATURE_HUB_CMD

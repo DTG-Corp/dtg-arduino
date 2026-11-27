@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file dtg_hub_cmd.cpp
  */
 #include "dtg_hub_cmd.h"
@@ -11,9 +11,14 @@
 #include "dtg_ota.h"
 #include "dtg_wifi_store.h"
 
+#include "dtg_platform.h"
+
 #include <ArduinoJson.h>
+#if defined(ESP8266)
+#include <ESP8266WiFi.h>
+#else
 #include <WiFi.h>
-#include <esp_task_wdt.h>
+#endif
 #include <string.h>
 
 namespace detail
@@ -22,9 +27,8 @@ namespace detail
 namespace
 {
 static DTG_OtaStartHandler s_otaStartHandler = nullptr;
+// Keep OTA doc static: DTG_OtaStartHandler may retain jobId/url pointers past the call.
 static JsonDocument s_otaCmdDoc;
-static JsonDocument s_rebootCmdDoc;
-static JsonDocument s_wifiCmdDoc;
 
 static bool restoreCreds(const DtgWifiCredentials &oldPri,
                          const DtgWifiCredentials &oldBak, bool hadBak)
@@ -44,7 +48,7 @@ static bool waitStaLinked(unsigned long deadlineMs)
 {
   while (static_cast<long>(deadlineMs - millis()) > 0)
   {
-    esp_task_wdt_reset();
+    dtgWdtFeed();
     if (WiFi.status() == WL_CONNECTED)
       return true;
     delay(100);
@@ -81,7 +85,7 @@ bool HubCmd::waitMqttConnected(DtgClient *client, unsigned long deadlineMs)
     return false;
   while (static_cast<long>(deadlineMs - millis()) > 0)
   {
-    esp_task_wdt_reset();
+    dtgWdtFeed();
     if (client->connectMqttSession())
       return true;
     delay(200);
@@ -97,22 +101,40 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
   if (WiFi.getMode() == WIFI_AP)
     return;
 
-  s_wifiCmdDoc.clear();
-  DeserializationError derr = deserializeJson(s_wifiCmdDoc, payload, len);
+  JsonDocument wifiDoc;
+  DeserializationError derr = deserializeJson(wifiDoc, payload, len);
   if (derr)
     return;
 
-  const char *action = s_wifiCmdDoc["a"] | s_wifiCmdDoc["action"] | "";
+  const char *action = wifiDoc["a"] | wifiDoc["action"] | "";
   if (strcasecmp(action, "set_wifi") != 0)
     return;
 
-  const char *cmdId = s_wifiCmdDoc["id"] | "";
-  const char *ps = s_wifiCmdDoc["ps"] | "";
-  const char *pp = s_wifiCmdDoc["pp"] | "";
-  const bool hasBak = !s_wifiCmdDoc["bs"].isNull();
-  const char *bs = s_wifiCmdDoc["bs"] | "";
-  const char *bp = s_wifiCmdDoc["bp"] | "";
-  unsigned long vf = s_wifiCmdDoc["vf"] | 45000UL;
+  // Copy fields before any MQTT publish (publish may overwrite the MQTT RX buffer).
+  char cmdIdBuf[48] = {};
+  char psBuf[33] = {};
+  char ppBuf[65] = {};
+  char bsBuf[33] = {};
+  char bpBuf[65] = {};
+  {
+    const char *cmdIdIn = wifiDoc["id"] | "";
+    const char *psIn = wifiDoc["ps"] | "";
+    const char *ppIn = wifiDoc["pp"] | "";
+    const char *bsIn = wifiDoc["bs"] | "";
+    const char *bpIn = wifiDoc["bp"] | "";
+    strncpy(cmdIdBuf, cmdIdIn, sizeof(cmdIdBuf) - 1);
+    strncpy(psBuf, psIn, sizeof(psBuf) - 1);
+    strncpy(ppBuf, ppIn, sizeof(ppBuf) - 1);
+    strncpy(bsBuf, bsIn, sizeof(bsBuf) - 1);
+    strncpy(bpBuf, bpIn, sizeof(bpBuf) - 1);
+  }
+  const char *cmdId = cmdIdBuf;
+  const char *ps = psBuf;
+  const char *pp = ppBuf;
+  const bool hasBak = !wifiDoc["bs"].isNull();
+  const char *bs = bsBuf;
+  const char *bp = bpBuf;
+  unsigned long vf = wifiDoc["vf"] | 45000UL;
   if (vf < 10000UL)
     vf = 10000UL;
   if (vf > 120000UL)
@@ -161,7 +183,7 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
   // ponytail: blocking verify up to vf ms with WDT feeds; async state machine if loop stalls matter
   client->disconnectMqtt();
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, true);
+  dtgWifiDisconnect(true);
   delay(150);
   WiFi.begin(ps, pp ? pp : "");
 
@@ -173,7 +195,7 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
     (void)restoreCreds(oldPri, oldBak, hadBak);
     if (oldPri.configured)
     {
-      WiFi.disconnect(true, true);
+      dtgWifiDisconnect(true);
       delay(100);
       WiFi.begin(oldPri.ssid, oldPri.pass);
       (void)waitStaLinked(millis() + 20000UL);
@@ -188,7 +210,7 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
   {
     DTG_LOG("[WIFI] verify failed - MQTT timeout");
     (void)restoreCreds(oldPri, oldBak, hadBak);
-    WiFi.disconnect(true, true);
+    dtgWifiDisconnect(true);
     delay(100);
     if (oldPri.configured)
       WiFi.begin(oldPri.ssid, oldPri.pass);
@@ -206,7 +228,7 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
   {
     DTG_LOG("[WIFI] verify failed - no IP");
     (void)restoreCreds(oldPri, oldBak, hadBak);
-    WiFi.disconnect(true, true);
+    dtgWifiDisconnect(true);
     delay(100);
     if (oldPri.configured)
       WiFi.begin(oldPri.ssid, oldPri.pass);
@@ -228,9 +250,9 @@ void HubCmd::handleSetWifi(DtgClient *client, const uint8_t *payload, unsigned i
   delay(150);
   DTG_LOG("[WIFI] verified - rebooting onto new network");
   dtgInvokeModemPrepareForRestart();
-  esp_task_wdt_reset();
+  dtgWdtFeed();
   delay(500);
-  ESP.restart();
+  dtgRestart();
 }
 
 HubCmd &HubCmd::instance()
@@ -286,6 +308,7 @@ void HubCmd::commandCb(const char *deviceAlias, const char *streamId,
     if (s_otaStartHandler)
     {
       s_otaStartHandler(jobId, url);
+      // Keep s_otaCmdDoc alive: custom handler may retain jobId/url pointers.
     }
     else
     {
@@ -293,6 +316,7 @@ void HubCmd::commandCb(const char *deviceAlias, const char *streamId,
       const uint32_t size = s_otaCmdDoc["size"] | 0U;
       (void)hubOtaPerformFromUrl(self.client_->mqtt, self.client_->topicPrefix(), jobId, url,
                                  checksum, size, self.client_->caCert());
+      s_otaCmdDoc.clear();
     }
     return;
   }
@@ -302,14 +326,19 @@ void HubCmd::commandCb(const char *deviceAlias, const char *streamId,
   {
     if (len == 0 || len > 256)
       return;
-    s_rebootCmdDoc.clear();
-    DeserializationError derr = deserializeJson(s_rebootCmdDoc, payload, len);
+    JsonDocument rebootDoc;
+    DeserializationError derr = deserializeJson(rebootDoc, payload, len);
     if (derr)
       return;
-    const char *action = s_rebootCmdDoc["action"] | "";
+    const char *action = rebootDoc["action"] | "";
     if (action[0] && strcasecmp(action, "reboot") != 0)
       return;
-    const char *cmdId = s_rebootCmdDoc["id"] | "";
+    char cmdIdBuf[48] = {};
+    {
+      const char *cmdIdIn = rebootDoc["id"] | "";
+      strncpy(cmdIdBuf, cmdIdIn, sizeof(cmdIdBuf) - 1);
+    }
+    const char *cmdId = cmdIdBuf;
     if (cmdId[0])
     {
       char t[128];
@@ -327,9 +356,9 @@ void HubCmd::commandCb(const char *deviceAlias, const char *streamId,
     self.client_->mqtt.loop();
     delay(150);
     dtgInvokeModemPrepareForRestart();
-    esp_task_wdt_reset();
+    dtgWdtFeed();
     delay(500);
-    ESP.restart();
+    dtgRestart();
     return;
   }
 

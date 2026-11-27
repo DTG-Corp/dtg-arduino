@@ -47,6 +47,12 @@ public:
   void setDataCallback(DTG_GpsDataCallback cb);
   void setLogCoordCallback(DTG_GpsLogCoordCallback cb);
 
+  /**
+   * Override publish cadence. 0 = follow Hub periodUplink (default).
+   * Non-zero = fixed interval forever (Hub will not change it).
+   */
+  void setPublishIntervalMs(unsigned long intervalMs);
+
   bool hasFix() const { return hasValidGps_; }
   float latitude() const { return latestLat_; }
   float longitude() const { return latestLon_; }
@@ -55,6 +61,7 @@ public:
 private:
   uint32_t detectGpsBaud();
   void handleLogButton();
+  unsigned long effectivePublishIntervalMs() const;
 
   TinyGPSPlus tinyGps_;
 
@@ -66,6 +73,9 @@ private:
   float latestLat_ = 0.0f;
   float latestLon_ = 0.0f;
   float latestSpd_ = 0.0f;
+
+  /** 0 = follow Hub periodUplink via HubCoreCfg. */
+  unsigned long fixedPublishIntervalMs_ = 0;
 
   unsigned long lastPublishMs_ = 0;
   unsigned long lastWarnMs_ = 0;

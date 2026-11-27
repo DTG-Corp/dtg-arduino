@@ -4,10 +4,12 @@
 #include "dtg_client.h"
 
 #include "dtg_banner.h"
+#include "dtg_core_cfg.h"
 #include "dtg_debug.h"
 #include "dtg_dispatch.h"
 #include "dtg_feature_runtime.h"
 #include "dtg_hub_cmd.h"
+#include "dtg_ota_boot.h"
 #if DTG_FEATURE_NOCODE
 #include "dtg_nocode.h"
 #endif
@@ -16,17 +18,9 @@
 #include "modbus/modbus_downlink.h"
 #endif
 
-#include <esp_random.h>
-#include <esp_task_wdt.h>
-#ifdef ESP32
-#include <esp_heap_caps.h>
-#endif
-#include <string.h>
+#include "dtg_platform.h"
 
-#if defined(ESP32)
-#include <esp_heap_caps.h>
-#include <esp_system.h>
-#endif
+#include <string.h>
 
 #include "dtg_heap_telemetry.h"
 #include "dtg_heap_guard.h"
@@ -35,7 +29,6 @@ extern void dtgOnConnected();
 
 DtgClient *DtgClient::instance_ = nullptr;
 
-#if defined(ESP32)
 static uint8_t s_snapResetReason = 255;
 static size_t s_mqttBufferBytes = DTG_MQTT_BUFFER_CORE;
 
@@ -43,9 +36,8 @@ static void captureSnapResetReasonOnce()
 {
   if (s_snapResetReason != 255)
     return;
-  s_snapResetReason = static_cast<uint8_t>(esp_reset_reason());
+  s_snapResetReason = dtgResetReason();
 }
-#endif
 
 /** Print MQTT topic + payload via DTG_LOG ([file:line] + tag). */
 static void dtgTraceMqtt(const char *event, const char *topic, const uint8_t *payload,
@@ -83,6 +75,20 @@ static void copyStr(char *dst, size_t dstLen, const char *src)
   }
   strncpy(dst, src, dstLen - 1);
   dst[dstLen - 1] = '\0';
+}
+
+/** FNV-1a 32-bit over a C string (full payload; avoids truncated lastInfo copy). */
+static uint32_t fnv1a32(const char *s)
+{
+  uint32_t h = 2166136261u;
+  if (!s)
+    return h;
+  for (const unsigned char *p = reinterpret_cast<const unsigned char *>(s); *p; ++p)
+  {
+    h ^= *p;
+    h *= 16777619u;
+  }
+  return h;
 }
 
 /** Escape a JSON string value (no surrounding quotes). Rejects control chars. */
@@ -207,9 +213,7 @@ void DtgClient::setMqttBufferSize(size_t bytes)
   if (bytes < 256)
     bytes = 256;
   mqtt.setBufferSize(bytes);
-#if defined(ESP32)
   s_mqttBufferBytes = bytes;
-#endif
 }
 
 void DtgClient::refreshMqttBufferForFeatures()
@@ -250,6 +254,7 @@ bool DtgClient::unsubscribeTopicSuffix(const char *suffix)
     if (hubCmdEnabled_)
       return;
     hubCmdEnabled_ = true;
+    detail::HubCoreCfg::instance().attach(this);
     detail::HubCmd::instance().attach(this);
     onCommand(detail::HubCmd::commandCb, nullptr);
     // Listen-first chain so DTG_LISTEN works with or without no-code.
@@ -265,6 +270,7 @@ void DtgClient::enablePlatformFeatures()
   if (platformFeaturesEnabled_)
     return;
   platformFeaturesEnabled_ = true;
+  detail::HubCoreCfg::instance().attach(this);
   detail::DtgFeatureRuntime::instance().attach(this);
   // Always own down/cfg (period uplink / credentials / full_sync). Do not wait for
   // caps.nocode - Hub pushes set_period_uplink even with zero GPIO streams.
@@ -287,20 +293,18 @@ void DtgClient::enableNoCodeIo() {}
 
 uint32_t DtgClient::periodUplink() const
 {
-#if DTG_FEATURE_NOCODE
-  return detail::HubNoCodeIo::instance().periodUplink();
-#else
-  return DTG_PERIOD_UPLINK_DEFAULT_MS;
-#endif
+  return detail::HubCoreCfg::instance().periodUplink();
 }
 
 void DtgClient::setPeriodUplink(uint32_t ms)
 {
-#if DTG_FEATURE_NOCODE
-  detail::HubNoCodeIo::instance().setPeriodUplink(ms);
-#else
-  (void)ms;
-#endif
+  detail::HubCoreCfg::instance().setPeriodUplink(ms);
+}
+
+void DtgClient::setFirmwareVersion(const char *version)
+{
+  firmwareVersionOverride_ = (version && version[0]) ? version : nullptr;
+  infoHash_ = 0;
 }
 
 void DtgClient::activateNocodeRuntime()
@@ -308,6 +312,7 @@ void DtgClient::activateNocodeRuntime()
 #if DTG_FEATURE_NOCODE
   if (noCodeIoEnabled_)
     return;
+  detail::HubCoreCfg::instance().attach(this);
   detail::HubNoCodeIo::instance().attach(this);
   onConfig(detail::HubNoCodeIo::configCb, nullptr);
 #if DTG_FEATURE_HUB_CMD
@@ -333,7 +338,7 @@ void DtgClient::deactivateNocodeRuntime()
 #if DTG_FEATURE_NOCODE
   if (!noCodeIoEnabled_)
     return;
-  unsubscribeTopicSuffix("down/cfg");
+  // Keep down/cfg subscribed — HubCoreCfg still needs periodUplink / credentials.
   detail::HubNoCodeIo::instance().detach();
   if (!hubCmdEnabled_)
     unsubscribeTopicSuffix("down/c/#");
@@ -469,7 +474,7 @@ void DtgClient::setApSetupReport(bool active, const char *ssid, const char *ip)
     copyStr(apReportSsid_, sizeof(apReportSsid_), ssid);
   if (active && ip)
     copyStr(apReportIp_, sizeof(apReportIp_), ip);
-  lastInfoPayload_[0] = '\0';
+  infoHash_ = 0;
 }
 
 bool DtgClient::buildDeviceInfoPayload(char *buf, size_t bufLen)
@@ -502,7 +507,11 @@ bool DtgClient::buildDeviceInfoPayload(char *buf, size_t bufLen)
     ip[0] = '\0';
   if (macRaw[0] && !jsonEscapeField(macRaw, mac, sizeof(mac)))
     mac[0] = '\0';
-  if (!jsonEscapeField(DTG_FIRMWARE_VERSION, fw, sizeof(fw)))
+  const char *fwSrc =
+      (firmwareVersionOverride_ && firmwareVersionOverride_[0])
+          ? firmwareVersionOverride_
+          : DTG_FIRMWARE_VERSION;
+  if (!jsonEscapeField(fwSrc, fw, sizeof(fw)))
     return false;
   if (!jsonEscapeField(net, netEsc, sizeof(netEsc)))
     copyStr(netEsc, sizeof(netEsc), "unknown");
@@ -604,11 +613,10 @@ bool DtgClient::buildSnapshotPayload(char *buf, size_t bufLen)
   if (baseLen <= 0 || (size_t)baseLen >= sizeof(base))
     return false;
 
-#if defined(ESP32)
   captureSnapResetReasonOnce();
-  const uint32_t freeHeap = ESP.getFreeHeap();
-  const uint32_t minHeap = ESP.getMinFreeHeap();
-  const uint32_t largestBlk = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  const uint32_t freeHeap = dtgFreeHeap();
+  const uint32_t minHeap = dtgMinFreeHeap();
+  const uint32_t largestBlk = dtgLargestFreeBlock();
   char heapFields[96] = {};
   if (dtgFormatHeapTelemetryFields(heapFields, sizeof(heapFields), freeHeap, minHeap,
                                    largestBlk) < 0)
@@ -620,9 +628,6 @@ bool DtgClient::buildSnapshotPayload(char *buf, size_t bufLen)
   if (tailLen <= 0 || (size_t)tailLen >= sizeof(tail))
     return false;
   const int n = snprintf(buf, bufLen, "%s%s%s}", base, heapFields, tail);
-#else
-  const int n = snprintf(buf, bufLen, "%s}", base);
-#endif
   return n > 0 && (size_t)n < bufLen;
 }
 
@@ -633,10 +638,13 @@ bool DtgClient::publishDeviceInfo()
   char payload[256];
   if (!buildDeviceInfoPayload(payload, sizeof(payload)))
     return false;
-  if (strncmp(payload, lastInfoPayload_, sizeof(lastInfoPayload_)) == 0)
+  const uint32_t h = fnv1a32(payload);
+  if (h == infoHash_)
     return true;
-  copyStr(lastInfoPayload_, sizeof(lastInfoPayload_), payload);
-  return publishTopicSuffix("up/info", payload, true, 1);
+  if (!publishTopicSuffix("up/info", payload, true, 1))
+    return false;
+  infoHash_ = h;
+  return true;
 }
 
 bool DtgClient::publishSnapshot()
@@ -660,9 +668,7 @@ void DtgClient::maybePublishRuntimeTelemetry()
     lastSnapshotMs_ = now;
     (void)publishDeviceInfo();
     (void)publishSnapshot();
-#if defined(ESP32)
     dtgHeapGuardCheck(now);
-#endif
     return;
   }
   const unsigned long interval = snapshotIntervalMs_ + snapshotJitterMs_;
@@ -672,9 +678,7 @@ void DtgClient::maybePublishRuntimeTelemetry()
   snapshotJitterMs_ = static_cast<unsigned long>(random(0, 3000));
   (void)publishDeviceInfo();
   (void)publishSnapshot();
-#if defined(ESP32)
   dtgHeapGuardCheck(now);
-#endif
 }
 
 bool DtgClient::publish(const char *streamId, float value, bool retain)
@@ -750,7 +754,7 @@ void DtgClient::enableWatchdog(uint32_t timeoutS)
 
   if (wdtActive_)
   {
-    esp_task_wdt_delete(NULL);
+    dtgWdtDisarm();
     wdtActive_ = false;
   }
 
@@ -759,16 +763,7 @@ void DtgClient::enableWatchdog(uint32_t timeoutS)
     return;
   }
 
-#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
-  const esp_task_wdt_config_t wdtCfg = {
-      .timeout_ms = timeoutS * 1000U,
-      .idle_core_mask = 0,
-      .trigger_panic = true};
-  esp_task_wdt_reconfigure(&wdtCfg);
-#else
-  esp_task_wdt_init(timeoutS, true);
-#endif
-  esp_task_wdt_add(NULL);
+  dtgWdtArm(timeoutS);
   wdtActive_ = true;
 }
 
@@ -788,19 +783,14 @@ void DtgClient::applyPowerDefaultsOnce()
     return;
   done = true;
 
-#if defined(ESP32) && (DTG_CPU_FREQ_MHZ) > 0
-  if (!setCpuFrequencyMhz(static_cast<uint32_t>(DTG_CPU_FREQ_MHZ)))
+#if (DTG_CPU_FREQ_MHZ) > 0
+  if (!dtgSetCpuMhz(static_cast<uint32_t>(DTG_CPU_FREQ_MHZ)))
   {
     DTG_LOG("power: setCpuFrequencyMhz(%u) failed",
             static_cast<unsigned>(DTG_CPU_FREQ_MHZ));
   }
 #endif
-  DTG_LOG("power: cpu=%uMHz loopIdle=%ums",
-#if defined(ESP32)
-          static_cast<unsigned>(getCpuFrequencyMhz()),
-#else
-          0u,
-#endif
+  DTG_LOG("power: cpu=%uMHz loopIdle=%ums", dtgCpuMhz(),
           static_cast<unsigned>(DTG_LOOP_IDLE_MS));
 }
 
@@ -816,13 +806,13 @@ void DtgClient::feedWatchdog()
 {
   if (wdtActive_)
   {
-    esp_task_wdt_reset();
+    dtgWdtFeed();
   }
 }
 
 unsigned long DtgClient::mqttBackoffWithJitter(unsigned long baseMs) const
 {
-  const uint32_t r = esp_random();
+  const uint32_t r = dtgRandom32();
   const long jitter = static_cast<long>(baseMs * DTG_MQTT_BACKOFF_JITTER_PCT / 100);
   if (jitter <= 0)
   {
@@ -892,6 +882,7 @@ DtgTimerHandle DtgClient::addTimeout(unsigned long intervalMs, DtgTimerCallback 
 bool DtgClient::run()
 {
   feedWatchdog();
+  detail::dtgOtaBootTick(millis());
   // Timers always tick (local GPIO / sensors); sketch gates publish with connected().
   // Sync DTG_EVERY(DTG_PERIOD_UPLINK) slots to Hub periodUplink before tick.
   dtgTimerSetPeriodUplink(periodUplink());
@@ -941,6 +932,7 @@ bool DtgClient::connectMqttSession()
   if (!netClient_)
     return false;
 
+  detail::HubCoreCfg::instance().attach(this);
   configureTransportBeforeMqttConnect();
 
   if (mqttUseIp_)
@@ -959,9 +951,10 @@ bool DtgClient::connectMqttSession()
   {
     publishOnline();
     lastSnapshotMs_ = 0;
-    lastInfoPayload_[0] = '\0';
+    infoHash_ = 0;
     (void)publishDeviceInfo();
     (void)publishSnapshot();
+    detail::dtgOtaBootOnMqttConnected(mqtt, topicPrefix_);
     char sub[128];
     if (platformFeaturesEnabled_)
     {
@@ -973,14 +966,9 @@ bool DtgClient::connectMqttSession()
       snprintf(sub, sizeof(sub), "%sdown/c/#", topicPrefix_);
       mqtt.subscribe(sub, 1);
     }
-    if (!platformFeaturesEnabled_ || legacyForceFeatures_ || noCodeIoEnabled_)
-    {
-      if (noCodeIoEnabled_)
-      {
-        snprintf(sub, sizeof(sub), "%sdown/cfg", topicPrefix_);
-        mqtt.subscribe(sub, 1);
-      }
-    }
+    // Always subscribe down/cfg (period uplink / credentials). Core handler runs first.
+    snprintf(sub, sizeof(sub), "%sdown/cfg", topicPrefix_);
+    mqtt.subscribe(sub, 1);
     if (modbusEnabled_)
     {
       snprintf(sub, sizeof(sub), "%sdown/modbus/#", topicPrefix_);
@@ -1011,11 +999,8 @@ bool DtgClient::connectMqttSession()
         snprintf(sub, sizeof(sub), "%sdown/c/#", topicPrefix_);
         DTG_LOG("mqtt subscribe qos=1 topic=%s", sub);
       }
-      if (noCodeIoEnabled_)
-      {
-        snprintf(sub, sizeof(sub), "%sdown/cfg", topicPrefix_);
-        DTG_LOG("mqtt subscribe qos=1 topic=%s", sub);
-      }
+      snprintf(sub, sizeof(sub), "%sdown/cfg", topicPrefix_);
+      DTG_LOG("mqtt subscribe qos=1 topic=%s", sub);
       if (modbusEnabled_)
       {
         snprintf(sub, sizeof(sub), "%sdown/modbus/#", topicPrefix_);
@@ -1061,10 +1046,10 @@ void DtgClient::dispatchIncoming(char *topic, const uint8_t *payload,
   if (topicEndsWith(topic, "down/cfg"))
   {
     dtgTraceMqtt("config", topic, payload, len);
-    if (cfgCb_)
-    {
+    const bool consumed =
+        detail::HubCoreCfg::instance().onCfgPayload(payload, len);
+    if (!consumed && cfgCb_)
       cfgCb_(topic, payload, len, cfgUser_);
-    }
     return;
   }
 

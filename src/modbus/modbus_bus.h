@@ -20,12 +20,18 @@ struct ModbusReadResult {
   bool ok = false;
   bool isTimeout = false;
   bool isBits = false;
-  uint16_t registers[125] = {};
   uint8_t regCount = 0;
-  uint8_t bits[250] = {};
   uint8_t bitBytes = 0;
+  union {
+    uint16_t registers[125];
+    uint8_t bits[250];
+  };
   char error[DTG_MODBUS_ERROR_MAX] = {0};
+
+  ModbusReadResult() : registers{} {}
 };
+
+static_assert(sizeof(ModbusReadResult) <= 300, "ModbusReadResult grew unexpectedly");
 
 struct ModbusPendingCapture {
   size_t channelIndex = 0;
