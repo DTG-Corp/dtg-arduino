@@ -28,11 +28,10 @@
 #include <bearssl/bearssl_hash.h>
 #else
 #include <HTTPClient.h>
+#include <SHA2Builder.h>
 #include <Update.h>
 #include <WiFi.h>
 #include <esp_ota_ops.h>
-#include <mbedtls/sha256.h>
-#include <mbedtls/version.h>
 #endif
 
 #include <new>
@@ -87,38 +86,17 @@ static void otaUpdateAbort()
 struct DtgOtaSha256
 {
 #if defined(ESP32)
-  mbedtls_sha256_context ctx{};
-  void begin()
-  {
-    mbedtls_sha256_init(&ctx);
-#if MBEDTLS_VERSION_MAJOR >= 3
-    mbedtls_sha256_starts(&ctx, 0);
-#else
-    mbedtls_sha256_starts_ret(&ctx, 0);
-#endif
-  }
-  void update(const uint8_t *data, size_t len)
-  {
-#if MBEDTLS_VERSION_MAJOR >= 3
-    mbedtls_sha256_update(&ctx, data, len);
-#else
-    mbedtls_sha256_update_ret(&ctx, data, len);
-#endif
-  }
+  // Arduino-ESP32 Hash API works on core 3.x and 4.x (mbedtls legacy SHA API
+  // was removed in core 4.0 / Mbed TLS 4 / PSA Crypto).
+  SHA256Builder ctx{};
+  void begin() { ctx.begin(); }
+  void update(const uint8_t *data, size_t len) { ctx.add(data, len); }
   void finish(uint8_t out[32])
   {
-#if MBEDTLS_VERSION_MAJOR >= 3
-    mbedtls_sha256_finish(&ctx, out);
-#else
-    mbedtls_sha256_finish_ret(&ctx, out);
-#endif
-    mbedtls_sha256_free(&ctx);
+    ctx.calculate();
+    ctx.getBytes(out);
   }
-  void reset()
-  {
-    mbedtls_sha256_free(&ctx);
-    begin();
-  }
+  void reset() { begin(); }
 #else
   br_sha256_context ctx{};
   void begin() { br_sha256_init(&ctx); }

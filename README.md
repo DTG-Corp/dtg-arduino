@@ -6,7 +6,7 @@ Supports **Wi-Fi** (ESP32 + ESP8266) and **SIMcom A7680C-class** cellular (PPP, 
 
 | | |
 |---|---|
-| **Version** | 1.2.0 (`library.properties`) |
+| **Version** | 1.2.1 (`library.properties`) |
 | **Architectures** | `esp32`, `esp8266` |
 | **License** | MIT |
 
@@ -227,7 +227,7 @@ Hold **BOOT** ~20 s, or leave the device offline for `DTG_WIFI_OFFLINE_AP_MS` (d
 - Hub `start_ota` requires HTTPS URL and `checksum` (`sha256:<64 hex>`). Empty/invalid checksum or `http://` → `failed` / `bad_checksum` or `http_not_allowed` (no reboot).
 - Download supports HTTP `Range` resume across transient PPP drops (`DTG_OTA_RESUME_ATTEMPTS`).
 - After flash the device reports `installing`, reboots, then self-tests: MQTT reconnect confirms the image (`success`) or timeout rolls back (`rolled_back`). Requires dual-OTA partitions + `CONFIG_APP_ROLLBACK_ENABLE`.
-- Override reported `up/info` fw with `dtg.setFirmwareVersion("1.2.0")` (sketch `#define DTG_FIRMWARE_VERSION` does not reach library `.cpp`).
+- Override reported `up/info` fw with `dtg.setFirmwareVersion("1.2.1")` (sketch `#define DTG_FIRMWARE_VERSION` does not reach library `.cpp`).
 - Lab only: `#define DTG_OTA_TLS_INSECURE 1` / `DTG_OTA_ALLOW_HTTP 1` in `build_opt.h` (never ship).
 
 ### Uplink period (web → device)
