@@ -4,6 +4,9 @@
  *
  * Combines PPP attach, TLS MQTT to the Hub, and periodic gps_data publishes.
  * Adjust pins for your PCB; keep GPS UART off the modem UART bus.
+ *
+ * Flash: use a large app partition (Tools → Partition Scheme → Huge APP, or
+ * dual-OTA scheme). Default 1.3MB app can overflow on Arduino-ESP32 4.x.
  */
 // PPP.h lives in the ESP32 core 3 library folder. Arduino adds that folder to the
 // include path only after the sketch includes it. The library then sees PPP.h.

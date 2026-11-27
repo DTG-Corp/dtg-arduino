@@ -47,7 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         fqbn:
-          - esp32:esp32:esp32
+          # Gsm+Gps+TLS exceeds default 1.3MB app partition on ESP32 core 4.x.
+          - esp32:esp32:esp32:PartitionScheme=huge_app
           - esp32:esp32:esp32c3:PartitionScheme=huge_app
     steps:
       - uses: actions/checkout@v4

@@ -214,7 +214,7 @@
 
 // Firmware semver reported on up/info (number1.number2.number3). Override in sketch if needed.
 #ifndef DTG_FIRMWARE_VERSION
-#define DTG_FIRMWARE_VERSION "1.2.1"
+#define DTG_FIRMWARE_VERSION "1.2.2"
 #endif
 
 // tele/snap heartbeat interval (ms) before jitter.

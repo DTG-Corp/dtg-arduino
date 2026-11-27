@@ -1,4 +1,4 @@
-# DTG IoT 1.2.1 — Production FOTA + uplink period checklist
+# DTG IoT 1.2.2 — Production FOTA + uplink period checklist
 
 Agent cannot flash hardware. Run this on a real board after syncing the library.
 
